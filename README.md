@@ -37,3 +37,40 @@ flowchart TD
 ```
 
 角色按契约协作，运行产生事件与报告，问题归因后回到角色自己：它记下经验、修正自己、继续成长。实在做不成，才逐级上报到人那里拍板——但始终是同一个角色在成长，不会被替换。这就是一个持续修正、不断收束的闭环。
+
+## 本地运行（M0）
+
+M0 是确定性骨架：项目接入、框架校验、目录扫描与模板提案，不调用模型。
+
+前置：Python 3.12、uv、Node.js、pnpm。
+
+首次构建：
+
+```powershell
+cd backend
+uv sync --extra dev
+cd ..\frontend
+pnpm install
+pnpm build
+```
+
+启动：
+
+```powershell
+cd backend
+uv run python -m spindle
+```
+
+启动日志会打印带 `#token=` 的本地地址；用该地址打开，令牌会写入 HttpOnly cookie。服务只监听 `127.0.0.1`，工作区默认为仓库根下的 `workspace/`，可用 `SPINDLE_HOME` 覆盖。
+
+开发模式：后端保持运行，另开终端执行 `cd frontend; pnpm dev`，再用后端日志里的令牌访问 `http://127.0.0.1:5173/#token=<令牌>`。
+
+检查：
+
+```powershell
+cd backend
+uv run pytest
+cd ..\frontend
+pnpm lint
+pnpm build
+```

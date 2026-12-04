@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+:root {
+  font-family:
+    "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont,
+    sans-serif;
+  color: #0f172a;
+  background: #f8fafc;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+pre {
+  font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
