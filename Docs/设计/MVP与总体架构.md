@@ -145,14 +145,15 @@ bootstrap 模式（`.spindle` 缺失或无效）下，内置总指挥只开放�
 ```yaml
 # workspace/settings.yaml
 models:
-  default: nvidia                 # 默认 provider
+  default:                        # 默认模型：provider + 模型 id
+    provider: nvidia
+    model: stepfun-ai/step-5-preview
   providers:
     nvidia:                       # NVIDIA NIM，OpenAI 兼容，注册即有免费额度
       base_url: https://integrate.api.nvidia.com/v1
       api_key: ${NVIDIA_API_KEY}  # 支持环境变量引用；也可直接写字面量
       models:
         - stepfun-ai/step-5-preview
-        - nemotron-3-ultra-550b-a55b
     openai:
       base_url: https://api.openai.com/v1
       api_key: ${OPENAI_API_KEY}
@@ -920,7 +921,7 @@ MVP 验收以 M2 为准。
 | 中文项目名 slug | ASCII slug，纯中文回退 `project-xxxxxxxx` | 手动指定 ID 时按小写字母数字 `_`/`-` 校验 |
 | 扫描配额 | 文件数 2000、单文件 128 KB、总量 512 KB | 超限截断并在扫描摘要标注 |
 | M0 框架决策主体 | 内置总指挥（真实模型） | 组织由总指挥按项目内容设计；代码只做 schema 校验、diff 与原子应用，不提供组织结构模板 |
-| 默认模型厂商 | NVIDIA NIM | `https://integrate.api.nvidia.com/v1`，OpenAI 兼容，注册即有免费额度；模型 id 可配置 |
+| 默认模型 | NVIDIA NIM + `stepfun-ai/step-5-preview` | `https://integrate.api.nvidia.com/v1`，OpenAI 兼容；模型 id 可在全局设置里改，也可被项目/角色覆盖 |
 | 模型配置层级 | 全局 → 项目 → 角色 | `workspace/settings.yaml` → `.spindle/project.yaml` → `role.yaml`；`inherit` 表示跟随上层 |
 | 密钥存储 | 本机配置文件 + 环境变量引用 | `workspace/settings.yaml` 存 provider 与 key，`${ENV_VAR}` 引用优先；不进 Git、不明文外露 |
 | 内置总指挥定义 | 三级来源 | 内置默认（随框架发布）→ `workspace/commander.yaml` → `.spindle/roles/commander/role.yaml`，逐级覆盖 |
