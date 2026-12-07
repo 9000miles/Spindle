@@ -12,7 +12,7 @@
 | POST | `/api/projects` | 新建托管项目，只登记，不预写框架 |
 | POST | `/api/projects/attach` | 接入现有目录 |
 | POST | `/api/projects/{id}/relocate` | 重新定位不可用项目 |
-| GET | `/api/fs/directories` | 浏览本机目录，仅限 127.0.0.1 |
+| GET | `/api/fs/directories` | 浏览本机目录，仅限 127.0.0.1；返回目录名、是否含 `.spindle` 及角色数、是否为空、条目数 |
 | GET | `/api/projects/{id}/commander` | 获取或创建唯一总指挥会话 |
 | GET | `/api/projects/{id}/framework` | 角色框架状态：missing / valid / invalid |
 | GET | `/api/projects/{id}/organization` | 组织树，框架未创建时为空 |
@@ -21,7 +21,7 @@
 | GET | `/api/proposals/{id}` | 提案详情、diff 与审批状态 |
 | POST | `/api/projects/{id}/framework/propose` | 触发总指挥一轮 bootstrap run，产出框架提案 |
 | GET | `/api/settings/models` | 模型配置（provider、默认模型、是否已配 key；不回传 key） |
-| PUT | `/api/settings/models` | 更新全局模型配置；项目与角色覆盖走框架提案 |
+| PUT | `/api/settings/models` | 更新全局模型配置；项目与角色的模型覆盖通过框架提案（`role_update`）写入 `role.yaml` 与 `project.yaml` |
 | POST | `/api/settings/models/test` | 按全局配置试连一次；返回 `ok/provider/model/source/elapsed_ms` |
 | POST | `/api/projects/{id}/model/test` | 按该项目三级配置（角色 > `.spindle/project.yaml` > 全局）试连，返回生效来源 |
 | PATCH | `/api/proposals/{id}` | 人编辑待审批提案，服务端重算 diff |

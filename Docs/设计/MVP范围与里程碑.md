@@ -102,5 +102,5 @@ MVP 验收以 M2 为准。
 ## 4. 下一步
 
 1. 评审设计文档，确认 [验收风险与决策](验收风险与决策.md) 中的待确认决策。
-2. M0 收尾已完成：内置总指挥默认定义（内置 → 工作区 → 项目三级解析）、模型三级配置（角色 > `.spindle/project.yaml` > 全局）与 NVIDIA NIM 接入、bootstrap 提案完全由总指挥产出（代码零模板）。见 `backend/spindle/model_selection.py`、`backend/spindle/commander/definition.py`、`backend/spindle/commander/tools.py`。
-3. 进入 M1：开放任务编排工具与对话流式输出（流式已就绪），接入执行角色，跑通任务提交与 SSE。
+2. 从零实现 M0：后端分层骨架、项目管理、框架校验、内置总指挥 bootstrap 提案、模型三级配置、审批应用、只读组织页；前端做项目列表、对话、组织、设置与提案 diff。
+3. M1：开放任务编排工具，接入执行角色，跑通任务提交与 SSE。

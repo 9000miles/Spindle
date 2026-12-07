@@ -40,7 +40,7 @@ flowchart TD
 
 ## 本地运行（M0）
 
-M0 是确定性骨架：项目接入、框架校验、目录扫描与模板提案，不调用模型。
+M0 是骨架：项目接入、框架校验、目录扫描，以及由内置总指挥（真实模型）扫描项目、自行设计组织并产出提案，人确认后原子创建 `.spindle/`。
 
 前置：Python 3.12、uv、Node.js、pnpm。
 
@@ -61,9 +61,11 @@ cd backend
 uv run python -m spindle
 ```
 
-启动日志会打印带 `#token=` 的本地地址；用该地址打开，令牌会写入 HttpOnly cookie。服务只监听 `127.0.0.1`，工作区默认为仓库根下的 `workspace/`，可用 `SPINDLE_HOME` 覆盖。
+服务只监听 `127.0.0.1`，打开 `http://127.0.0.1:<port>` 即用，无令牌。工作区默认为仓库根下的 `workspace/`，可用 `SPINDLE_HOME` 覆盖。
 
-开发模式：后端保持运行，另开终端执行 `cd frontend; pnpm dev`，再用后端日志里的令牌访问 `http://127.0.0.1:5173/#token=<令牌>`。
+模型未配置时，依赖模型的能力会明确报错并提示去全局设置配置，不会静默回退。
+
+开发模式：后端保持运行，另开终端执行 `cd frontend; pnpm dev`，访问 `http://127.0.0.1:5173`。
 
 检查：
 
@@ -71,6 +73,5 @@ uv run python -m spindle
 cd backend
 uv run pytest
 cd ..\frontend
-pnpm lint
 pnpm build
 ```
