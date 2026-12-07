@@ -15,10 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.tools import BaseTool, tool
 
-from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
+from app.bootstrap.schema import FRAMEWORK_VALID, FrameworkError, check_framework, load_framework
+from app.models.client import to_chat_model
 from app.models.config import ResolvedModel
 from app.runtime import agent
 
@@ -179,6 +180,67 @@ class TurnResult:
     events: list[dict[str, Any]] = field(default_factory=list)
 
 
+# 角色对话编排提示词：总指挥每轮都要过一遍，只产出「给人看的同步提示 + 给角色的指示」。
+# 它不直接回答用户——正文由被点名角色按自己人格写，这里只做调度。
+# 用两行标记文本输出，不用工具循环：编排只需两个字段，挂文件工具会让模型陷入探索。
+ORCHESTRATION_PROMPT = """你是这个项目的总指挥。人正在和角色「{role_title}」（id：{role_id}）对话。
+你只做编排，不替角色写正文。严格按下面两行输出，不要加其他任何文字、不要调用工具：
+
+同步：<一两句，说明这轮你让谁处理、为什么，给人看的简短提示>
+指示：<给「{role_title}」写回复的指示，告诉它回答什么、注意什么>
+
+上一轮对话在下面，作为判断依据。"""
+
+
+@dataclass
+class RoleTurnDecision:
+    """一轮角色对话的编排结论：同步提示给人看，指示给角色写回复。"""
+
+    role_id: str
+    sync_notice: str
+    directive: str
+
+
+def _parse_orchestration(text: str, title: str) -> tuple[str, str]:
+    """从两行标记文本里取同步提示与指示；缺哪项就用兜底，绝不静默丢字。"""
+    notice, directive = "", ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("同步："):
+            notice = line[len("同步：") :].strip()
+        elif line.startswith("指示："):
+            directive = line[len("指示：") :].strip()
+    return notice or f"已把这轮转给「{title}」处理。", directive or text.strip()
+
+
+def orchestrate_role_turn(
+    model: ResolvedModel | BaseChatModel,
+    *,
+    project_dir: Path,
+    role_id: str,
+    messages: Sequence[BaseMessage],
+) -> RoleTurnDecision:
+    """每轮角色对话先过总指挥：决定谁回复、给人看的同步提示、给角色的指示。
+
+    一次静默模型调用，不挂文件/提案工具、不推事件——编排只需两个文本字段。
+    模型没按格式输出时退回正文当指示，同步提示说明已转给该角色，绝不静默丢字。
+    """
+    try:
+        framework = load_framework(project_dir)
+    except FrameworkError:
+        framework = None
+    role = framework.role(role_id) if framework else None
+    title = role.title if role else role_id
+
+    chat_model = model if isinstance(model, BaseChatModel) else to_chat_model(model)
+    reply = chat_model.invoke(
+        [SystemMessage(content=ORCHESTRATION_PROMPT.format(role_title=title, role_id=role_id)), *messages]
+    )
+    text = reply.content if isinstance(reply.content, str) else str(reply.content)
+    notice, directive = _parse_orchestration(text, title)
+    return RoleTurnDecision(role_id=role_id, sync_notice=notice, directive=directive)
+
+
 def _schema() -> dict[str, Any]:
     """框架格式说明。规则来自校验实现，避免模型猜字段名。"""
     return {
@@ -213,4 +275,12 @@ def _schema() -> dict[str, Any]:
     }
 
 
-__all__ = ["SYSTEM_PROMPT", "TurnResult", "build_system_prompt", "build_tools", "run_turn"]
+__all__ = [
+    "SYSTEM_PROMPT",
+    "TurnResult",
+    "RoleTurnDecision",
+    "build_system_prompt",
+    "build_tools",
+    "orchestrate_role_turn",
+    "run_turn",
+]

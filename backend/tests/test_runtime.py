@@ -299,3 +299,57 @@ def test_role_dialog_uses_role_identity(tmp_path: Path) -> None:
 
     with pytest.raises(FrameworkError):
         build_dialog_prompt(project_dir=tmp_path, role_id="不存在")
+
+
+def test_dialog_prompt_includes_commander_directive(tmp_path: Path) -> None:
+    """角色对话提示词必须带上总指挥本轮指示，且明确不让角色复述它。"""
+    from app.runtime.executor import build_dialog_prompt
+    from test_bootstrap import (  # type: ignore[import-not-found]
+        COMMANDER_ROLE,
+        ORGANIZATION_YAML,
+        PROJECT_YAML,
+        WRITER_ROLE,
+    )
+
+    spindle = tmp_path / ".spindle"
+    (spindle / "roles" / "commander").mkdir(parents=True)
+    (spindle / "roles" / "writer").mkdir(parents=True)
+    (spindle / "project.yaml").write_text(PROJECT_YAML, encoding="utf-8")
+    (spindle / "organization.yaml").write_text(ORGANIZATION_YAML, encoding="utf-8")
+    (spindle / "roles" / "commander" / "role.yaml").write_text(COMMANDER_ROLE, encoding="utf-8")
+    (spindle / "roles" / "writer" / "role.yaml").write_text(WRITER_ROLE, encoding="utf-8")
+
+    prompt = build_dialog_prompt(
+        project_dir=tmp_path, role_id="writer", directive="只回答文档结构，别谈代码"
+    )
+    assert "总指挥本轮指示" in prompt
+    assert "只回答文档结构，别谈代码" in prompt
+    assert "不要复述指示" in prompt
+
+
+def test_orchestrate_role_turn_captures_notice_and_directive(tmp_path: Path) -> None:
+    """每轮编排从两行标记文本解析同步提示与指示；格式不符时用正文兜底。"""
+    from app.runtime.commander import orchestrate_role_turn
+
+    decision = orchestrate_role_turn(
+        ScriptedChat(
+            replies=[
+                say("同步：这轮交给文档工程师处理结构问题。\n指示：回答时列出三个要点。")
+            ]
+        ),
+        project_dir=tmp_path,  # 无框架：标题退回 role_id，不影响编排
+        role_id="writer",
+        messages=[HumanMessage(content="文档怎么组织？")],
+    )
+    assert decision.role_id == "writer"
+    assert decision.sync_notice == "这轮交给文档工程师处理结构问题。"
+    assert decision.directive == "回答时列出三个要点。"
+
+    fallback = orchestrate_role_turn(
+        ScriptedChat(replies=[say("让 writer 回答")]),
+        project_dir=tmp_path,
+        role_id="writer",
+        messages=[HumanMessage(content="文档怎么组织？")],
+    )
+    assert fallback.sync_notice  # 没按格式也有同步提示
+    assert fallback.directive == "让 writer 回答"

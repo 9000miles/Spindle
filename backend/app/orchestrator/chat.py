@@ -17,6 +17,7 @@ from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.clock import now_iso
 from app.domain.chat import (
     KIND_ASSISTANT,
+    KIND_SYSTEM,
     KIND_USER,
     ROLE_SESSION_PREFIX,
     SESSION_COMMANDER,
@@ -101,6 +102,14 @@ class ChatService:
                 from app.bootstrap.schema import load_framework
 
                 role = load_framework(self._project_dir).role(role_id)
+                # 编排用项目级模型（上面已解析），正文用角色级模型，职责不同。
+                decision = commander.orchestrate_role_turn(
+                    resolved,
+                    project_dir=self._project_dir,
+                    role_id=role_id,
+                    messages=messages,
+                )
+                self._sync_notice(decision.sync_notice, role_id, run_id)
                 resolved = model_config.resolve(
                     self._home,
                     project_model=model_config.read_project_model_field(self._project_dir),
@@ -111,6 +120,7 @@ class ChatService:
                     project_dir=self._project_dir,
                     role_id=role_id,
                     messages=messages,
+                    directive=decision.directive,
                     on_event=on_event,
                 )
             else:
@@ -146,6 +156,28 @@ class ChatService:
             self._fail(session_id, run_id, exc)
         finally:
             self._on_done(run_id)
+
+    def _sync_notice(self, notice: str, role_id: str, run_id: str) -> None:
+        """把本轮编排的同步提示落到总指挥会话：只给提示，不含角色正文。
+
+        总指挥页据此知道"这轮让谁处理、为什么"，但看不到角色的完整回复——
+        完整回复只留在被点名角色的会话里。
+        """
+        if not notice.strip():
+            return
+        session = self._store.ensure_session(self._project_id, SESSION_COMMANDER)
+        message = self._store.add_message(
+            session_id=session.id,
+            kind=KIND_SYSTEM,
+            content=f"[{role_id}] {notice}",
+            run_id=run_id,
+            payload={"kind": "orchestration_sync", "role_id": role_id},
+        )
+        self._publish(
+            "chat.sync",
+            run_id,
+            {"message_id": str(message.id), "role_id": role_id, "text": notice},
+        )
 
     def _propose(self, type_: str, files: list[dict[str, str]], reason: str) -> str:
         proposal = self._proposals.create(

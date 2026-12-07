@@ -16,6 +16,7 @@ from app.domain.chat import (
     normalize_session_type,
     role_session_type,
 )
+from app.orchestrator.chat import ChatService
 from app.storage.chat import ChatStore
 
 
@@ -92,6 +93,32 @@ def test_summaries_report_latest_message_per_session(store: ChatStore) -> None:
     assert by_type["commander"]["last_content"] == "总指挥最新"
     assert by_type["role:dev"]["last_content"] == "开发最新"
     assert store.summaries("other") == []
+
+
+def test_sync_notice_lands_only_in_commander_session(store: ChatStore, tmp_path: Path) -> None:
+    """编排同步提示只落总指挥会话，角色会话看不到——总指挥页不显示角色正文。"""
+    published: list[tuple[str, dict]] = []
+    service = ChatService(
+        store=store,
+        home=tmp_path / "home",
+        project_id="proj",
+        project_dir=tmp_path,
+        proposals=None,  # type: ignore[arg-type]  # 本测试不触发提案
+        publish=lambda type_, run_id, payload: published.append((type_, payload)),
+        on_done=lambda run_id: None,
+    )
+    service._sync_notice("这轮让开发处理接口问题。", "dev", "chat_1")
+
+    commander = store.get_session("proj", "commander")
+    role = store.get_session("proj", "role:dev")
+    assert commander is not None
+    assert role is None  # 同步提示不建角色会话
+    messages = store.messages(commander.id)
+    assert len(messages) == 1
+    assert messages[0].kind == KIND_SYSTEM
+    assert messages[0].content == "[dev] 这轮让开发处理接口问题。"
+    assert messages[0].payload == {"kind": "orchestration_sync", "role_id": "dev"}
+    assert published and published[0][0] == "chat.sync"
 
 
 def test_add_message_rejects_unknown_kind(store: ChatStore) -> None:

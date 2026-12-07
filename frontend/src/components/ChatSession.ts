@@ -94,6 +94,11 @@ export function useChatSession(projectId: string, sessionType: string) {
     source.onmessage = (event) => {
       const data = JSON.parse(event.data) as ChatEvent
       cursor.current = data.id
+      // 编排同步提示只属于总指挥页：角色页要忽略，总指挥页则放行这轮跨会话的 run。
+      if (data.type === 'chat.sync') {
+        if (sessionType === 'commander') handle(data)
+        return
+      }
       if (data.run_id && !runIds.current.has(data.run_id)) return
       handle(data)
     }
@@ -107,6 +112,16 @@ export function useChatSession(projectId: string, sessionType: string) {
         setLive((current) => ({ ...current, text: current.text + (payload.text ?? '') }))
       } else if (event.type === 'chat.tool') {
         setLive((current) => applyTool(current, payload))
+      } else if (event.type === 'chat.sync') {
+        // 总指挥页只显示同步提示，不含角色正文（正文留在角色会话里）。
+        append({
+          id: String(payload.message_id ?? event.id),
+          kind: 'system',
+          content: String(payload.text ?? ''),
+          run_id: event.run_id,
+          payload: null,
+          created_at: event.created_at,
+        })
       } else if (event.type === 'chat.finished') {
         append({
           id: String(payload.message_id ?? event.id),

@@ -52,7 +52,10 @@ DIALOG_PROMPT = """你是 {title}（角色 id：{role_id}），在项目「{proj
 
 ## 你的职责
 {mission}
-{memory}"""
+{memory}
+## 总指挥本轮指示
+总指挥已看过这轮对话，给你的指示如下。按它组织你的回答，但不要复述指示本身，也不要说"总指挥让我"：
+{directive}"""
 
 NO_BOUNDARY = "（未声明写边界，本任务只能读，不能写任何文件）"
 
@@ -148,7 +151,7 @@ def build_prompt(
     )
 
 
-def build_dialog_prompt(*, project_dir: Path, role_id: str) -> str:
+def build_dialog_prompt(*, project_dir: Path, role_id: str, directive: str = "") -> str:
     """构建角色对话提示词；角色必须真实存在，否则抛错而不是退化为总指挥。"""
     try:
         framework = load_framework(project_dir)
@@ -164,6 +167,7 @@ def build_dialog_prompt(*, project_dir: Path, role_id: str) -> str:
         project_name=framework.project.get("name") or project_dir.name,
         mission=mission,
         memory=_memory_section(project_dir, role_id),
+        directive=directive.strip() or "（本轮总指挥没有额外指示，按你的职责回答。）",
     )
 
 
@@ -173,15 +177,18 @@ def run_dialog(
     project_dir: Path,
     role_id: str,
     messages: Sequence[BaseMessage],
+    directive: str = "",
     on_event: EventSink | None = None,
 ) -> str:
-    """跑一轮角色对话：只读人格，不挂任务工具。"""
+    """跑一轮角色对话：只读人格，不挂任务工具；按总指挥本轮指示组织回答。"""
     from app.runtime.agent import run
 
     result = run(
         model,
         project_dir=project_dir,
-        system_prompt=build_dialog_prompt(project_dir=project_dir, role_id=role_id),
+        system_prompt=build_dialog_prompt(
+            project_dir=project_dir, role_id=role_id, directive=directive
+        ),
         messages=messages,
         on_event=on_event,
     )
