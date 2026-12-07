@@ -1,14 +1,18 @@
+/* 顶栏：50px 高，取代原来的 168px 左竖栏，把空间还给主工作区。 */
 .shell {
-  display: grid;
-  grid-template-columns: 168px 1fr;
+  display: flex;
+  flex-direction: column;
   height: 100%;
 }
 
-.rail {
+.topbar {
   display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--line);
-  padding: 20px 0 14px;
+  align-items: center;
+  gap: 10px;
+  height: 50px;
+  flex: 0 0 50px;
+  padding: 0 var(--pad-page);
+  border-bottom: 1px solid var(--line);
   background: var(--ink);
 }
 
@@ -16,7 +20,6 @@
   font-family: var(--serif);
   font-size: 19px;
   letter-spacing: 0.02em;
-  padding: 0 20px;
   color: var(--text);
 }
 .brand-sub {
@@ -24,44 +27,46 @@
   font-size: 9px;
   letter-spacing: 0.14em;
   color: var(--faint);
-  padding: 1px 20px 0;
   text-transform: uppercase;
 }
 
-.rail-nav {
-  display: flex;
-  flex-direction: column;
-  margin-top: 26px;
-  gap: 1px;
+.topbar-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 13px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.rail-nav a,
-.rail-foot a {
+.topbar-project:hover {
+  border-color: var(--accent-deep);
+  background: var(--ink2);
+}
+
+.topbar-spacer {
+  flex: 1;
+}
+
+.topbar-link {
   font-family: var(--mono);
   font-size: 11px;
   letter-spacing: 0.06em;
   color: var(--faint);
-  padding: 7px 20px;
-  border-left: 1px solid transparent;
-  transition: color 120ms, border-color 120ms;
+  padding: 6px 10px;
 }
-.rail-nav a:hover,
-.rail-foot a:hover {
-  color: var(--dim);
-}
-.rail-nav a.active,
-.rail-foot a.active {
+.topbar-link:hover {
   color: var(--text);
-  border-left-color: var(--accent);
-  background: var(--ink2);
-}
-
-.rail-foot {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
 }
 
 .canvas {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 26px var(--pad-page) 48px;
 }
@@ -71,7 +76,6 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  height: 100%;
 }
 .canvas-flush > * {
   flex: 1;
@@ -89,7 +93,7 @@
 }
 .page-title {
   margin: 3px 0 0;
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 400;
   letter-spacing: 0.01em;
 }
@@ -99,46 +103,10 @@
 }
 
 @media (max-width: 720px) {
-  .shell {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
-  }
-  .rail {
-    flex-direction: row;
-    align-items: center;
-    gap: 4px;
-    padding: 10px 12px;
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-    overflow-x: auto;
-  }
-  .brand,
-  .brand-sub {
-    padding: 0 8px 0 0;
+  .canvas {
+    padding: 18px 14px 36px;
   }
   .brand-sub {
     display: none;
-  }
-  .rail-nav,
-  .rail-foot {
-    flex-direction: row;
-    margin: 0;
-    gap: 0;
-  }
-  .rail-nav a,
-  .rail-foot a {
-    padding: 6px 10px;
-    border-left: none;
-    border-bottom: 1px solid transparent;
-    white-space: nowrap;
-  }
-  .rail-nav a.active,
-  .rail-foot a.active {
-    border-left-color: transparent;
-    border-bottom-color: var(--accent);
-    background: transparent;
-  }
-  .canvas {
-    padding: 18px 14px 36px;
   }
 }

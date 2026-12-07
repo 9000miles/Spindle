@@ -40,9 +40,29 @@ body {
   background: var(--ink);
   color: var(--text);
   font-family: var(--serif);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 15px;
+  line-height: 1.65;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 滚动条：细、低对比，跟灰黑界面一致；默认样式在深色背景上太突兀。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-deep);
 }
 
 button,
@@ -61,8 +81,8 @@ a {
 /* 标签：等宽小字，全大写，字距拉开 */
 .label {
   font-family: var(--mono);
-  font-size: 8.5px;
-  letter-spacing: 0.11em;
+  font-size: 11px;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--faint);
 }

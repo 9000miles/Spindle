@@ -29,7 +29,7 @@ export default function ProjectLayout() {
   }
 
   return (
-    <Shell projectId={projectId} flush={flush}>
+    <Shell projectName={data?.name} flush={flush}>
       <Outlet context={data} />
     </Shell>
   )
