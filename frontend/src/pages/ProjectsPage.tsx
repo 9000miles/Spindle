@@ -1,11 +1,11 @@
-/** 首页：项目卡片列表 + 新建/打开入口。 */
-import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+/** 首页：项目卡片列表。无刷新按钮，窗口聚焦自动更新；搜索与排序在前端完成。 */
+import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, type Project } from '../api'
 import { useAsync } from '../components/useAsync'
 import { Button, ErrorNote, StatusDot } from '../components/ui'
 import { Shell } from '../components/shell'
-import NewProjectDialog from '../components/NewProjectDialog'
+import AddProjectDialog from '../components/AddProjectDialog'
 import './projects.css'
 
 const FRAMEWORK_HINT: Record<string, string> = {
@@ -14,12 +14,48 @@ const FRAMEWORK_HINT: Record<string, string> = {
   invalid: '框架校验未通过',
 }
 
-export default function ProjectsPage() {
-  const navigate = useNavigate()
-  const { data, error, loading, reload } = useAsync(() => api.listProjects(), [])
-  const [creating, setCreating] = useState(false)
+type SortKey = 'activity' | 'name' | 'created' | 'path'
+const SORTS: { key: SortKey; label: string }[] = [
+  { key: 'activity', label: '排序：最近活动' },
+  { key: 'name', label: '排序：按名称' },
+  { key: 'created', label: '排序：按创建时间' },
+  { key: 'path', label: '排序：按路径' },
+]
 
-  const projects = data?.projects ?? []
+export default function ProjectsPage() {
+  const { data, error, loading, reload } = useAsync(() => api.listProjects(), [])
+  const [adding, setAdding] = useState(false)
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState<SortKey>('activity')
+
+  // 无刷新按钮：窗口重新聚焦时拉取一次，用户从对话页回来就能看到最新状态。
+  useEffect(() => {
+    const onFocus = () => reload()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [reload])
+
+  const projects = useMemo(() => {
+    const list = data?.projects ?? []
+    const q = query.trim().toLowerCase()
+    const filtered = q
+      ? list.filter(
+          (p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q),
+        )
+      : [...list]
+    return filtered.sort((a, b) => {
+      switch (sort) {
+        case 'name':
+          return a.name.localeCompare(b.name, 'zh')
+        case 'path':
+          return a.path.localeCompare(b.path, 'zh')
+        case 'created':
+          return b.id.localeCompare(a.id) // id 含随机段，仅作稳定兜底；创建时间后端未返回
+        default:
+          return (b.last_activity ?? '').localeCompare(a.last_activity ?? '')
+      }
+    })
+  }, [data, query, sort])
 
   return (
     <Shell>
@@ -27,23 +63,48 @@ export default function ProjectsPage() {
         <div>
           <span className="label">项目</span>
           <h1 className="page-title">全部项目</h1>
+          <p className="page-sub">每个项目拥有独立的角色、工件与记忆</p>
         </div>
         <div className="page-actions">
-          <Button onClick={() => navigate('/open')}>打开目录</Button>
-          <Button variant="primary" onClick={() => setCreating(true)}>
-            新建项目
+          <Button variant="primary" onClick={() => setAdding(true)}>
+            ＋ 添加项目
           </Button>
         </div>
       </header>
 
       {error ? <ErrorNote error={error} /> : null}
 
+      <div className="project-tools">
+        <input
+          className="tool-search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索名称或路径…"
+          aria-label="搜索项目"
+        />
+        <select
+          className="tool-select"
+          value={sort}
+          onChange={(e) => setSort(e.target.value as SortKey)}
+          aria-label="排序方式"
+        >
+          {SORTS.map((s) => (
+            <option key={s.key} value={s.key}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+        <span className="tool-hint">窗口聚焦自动更新</span>
+      </div>
+
       {loading && !data ? (
         <p className="empty">载入中…</p>
       ) : projects.length === 0 ? (
         <div className="blank">
-          <p>还没有项目。</p>
-          <p className="empty">新建一个，或者打开已有的目录——Spindle 会在原目录里生成组织，不移动任何文件。</p>
+          <p>{query ? '没有匹配的项目。' : '还没有项目。'}</p>
+          <p className="empty">
+            添加一个：打开已有目录，或在一个空目录里从零开始——Spindle 会在原目录生成组织，不移动文件。
+          </p>
         </div>
       ) : (
         <ul className="cards">
@@ -53,44 +114,61 @@ export default function ProjectsPage() {
         </ul>
       )}
 
-      {creating ? (
-        <NewProjectDialog
-          onClose={() => setCreating(false)}
+      {adding ? (
+        <AddProjectDialog
+          onClose={() => setAdding(false)}
           onDone={(project) => {
-            setCreating(false)
-            navigate(`/projects/${project.id}`)
+            setAdding(false)
+            reload()
+            void project
           }}
         />
       ) : null}
-
-      <footer className="page-foot">
-        <span className="mono">{projects.length} 个项目</span>
-        <button className="linklike" onClick={reload}>
-          刷新
-        </button>
-      </footer>
     </Shell>
   )
 }
 
 function ProjectCard({ project }: { project: Project }) {
   const blocked = !project.available
+  const tone = blocked
+    ? 'bad'
+    : project.framework === 'valid'
+      ? 'ok'
+      : project.framework === 'invalid'
+        ? 'warn'
+        : ''
   return (
     <li>
       <Link
         to={blocked ? `/projects/${project.id}/settings` : `/projects/${project.id}`}
-        className={`card${blocked ? ' card-blocked' : ''}`}
+        className={`card ${tone}`}
       >
-        <div className="card-top">
-          <h2>{project.name}</h2>
-          <StatusDot status={project.framework} />
-        </div>
+        <h2>{project.name}</h2>
         <p className="card-path mono">{project.path}</p>
         <div className="card-foot">
-          <span className="label">{blocked ? '目录不可用' : FRAMEWORK_HINT[project.framework]}</span>
-          <span className="label">{project.managed ? '托管' : '外部'}</span>
+          <span>
+            <StatusDot status={project.framework} />
+            {blocked ? '目录不可用' : FRAMEWORK_HINT[project.framework]} · {project.role_count} 角色 ·{' '}
+            {project.task_count} 任务
+          </span>
+          <span>{relativeTime(project.last_activity)}</span>
         </div>
       </Link>
     </li>
   )
+}
+
+/** 相对时间：够用的粗粒度展示，避免前端引日期库。 */
+function relativeTime(iso: string | null): string {
+  if (!iso) return '暂无活动'
+  const diff = Date.now() - new Date(iso).getTime()
+  if (Number.isNaN(diff) || diff < 0) return '暂无活动'
+  const min = Math.floor(diff / 60000)
+  if (min < 1) return '刚刚'
+  if (min < 60) return `${min} 分钟前`
+  const hour = Math.floor(min / 60)
+  if (hour < 24) return `${hour} 小时前`
+  const day = Math.floor(hour / 24)
+  if (day < 30) return `${day} 天前`
+  return new Date(iso).toLocaleDateString('zh-CN')
 }

@@ -9,6 +9,10 @@ export interface Project {
   managed: boolean
   available: boolean
   framework: FrameworkStatus
+  /** 卡片聚合：后端算好返回，前端不自行拼装。 */
+  role_count: number
+  task_count: number
+  last_activity: string | null
 }
 
 export interface ProposalSummary {
