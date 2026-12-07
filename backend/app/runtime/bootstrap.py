@@ -6,32 +6,25 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.models.config import ResolvedModel
-from app.runtime import loop
+from langchain_core.language_models import BaseChatModel
+from langchain_core.tools import tool
 
-SCAN_LIMIT = 300
-TEXT_LIMIT = 4000
-INTERESTING = ("AGENTS.md", "pyproject.toml", "package.json", "Cargo.toml", "go.mod")
-SKIP_DIRS = {
-    ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
-    ".spindle", ".pytest_cache", ".idea", ".vscode",
-}
+from app.models.config import ResolvedModel
+from app.runtime import agent
 
 SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent）。现在项目还没有角色框架，你要为它设计一套。
 
 你可以做三件事：
-1. 用 scan_project 查看项目里真实有什么（目录、关键文件内容）。
+1. 用 ls / read_file / glob / grep 查看项目里真实有什么。项目根就是 /。
 2. 用 read_framework_schema 查看框架文件的格式与校验规则。
 3. 用 propose_change 提交框架提案，人确认后才会真正写入磁盘。
 
 要求：
-- 先扫描再设计，不要凭空假设项目内容。
+- 先看项目再设计，不要凭空假设项目内容。
 - 组织要贴合这个项目实际的工作，角色数量以够用为准，不要为了齐全而堆角色。
 - 只提交 .spindle/ 下的文件：project.yaml、organization.yaml、roles/<id>/role.yaml。
 - 每个角色必须有 boundaries.write，且只能写自己的 .spindle/roles/<id>/MEMORY.md。
@@ -48,44 +41,47 @@ class BootstrapResult:
 
 
 def run_bootstrap(
-    model: ResolvedModel,
+    model: ResolvedModel | BaseChatModel,
     project_dir: Path,
     *,
     project_name: str,
-    propose: Callable[[str, list[dict[str, str]], str], str],
+    propose: callable,
 ) -> BootstrapResult:
     """跑一轮 bootstrap；propose(type, files, reason) 返回提案 id。"""
     created: dict[str, str] = {}
 
-    def handle_propose(args: dict[str, Any]) -> dict[str, Any]:
-        files = args.get("files")
-        reason = str(args.get("reason") or "").strip()
-        if not isinstance(files, list) or not files:
+    @tool
+    def read_framework_schema() -> dict[str, Any]:
+        """读取 .spindle 框架文件的格式与校验规则。"""
+        return _schema()
+
+    @tool
+    def propose_change(type: str, reason: str, files: list[dict[str, str]]) -> dict[str, Any]:
+        """提交框架变更提案，人确认后由系统写入磁盘。
+
+        Args:
+            type: 首次创建用 framework_create，修复已有框架用 framework_repair
+            reason: 为什么这样设计，给人看
+            files: 要写入的文件，每项含 path 与 content
+        """
+        text = str(reason or "").strip()
+        if not files:
             return {"error": "files 必须是非空数组"}
-        if not reason:
+        if not text:
             return {"error": "必须写明提案理由"}
-        proposal_id = propose(str(args.get("type") or "framework_create"), files, reason)
+        proposal_id = propose(str(type or "framework_create"), files, text)
         created["id"] = proposal_id
         return {"proposal_id": proposal_id, "status": "pending", "note": "提案已入库，等人确认"}
 
-    handlers = {
-        "scan_project": lambda args: _scan(project_dir, args),
-        "read_framework_schema": lambda args: _schema(),
-        "propose_change": handle_propose,
-    }
-
-    result = loop.run(
+    result = agent.run(
         model,
-        [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": f"项目名：{project_name}\n项目目录：{project_dir}\n请先扫描项目，再设计角色框架并提交提案。",
-            },
-        ],
-        tools=_TOOLS,
-        handlers=handlers,
-        stop_when=lambda state: "id" in created,
+        project_dir=project_dir,
+        system_prompt=SYSTEM_PROMPT,
+        user_message=(
+            f"项目名：{project_name}\n项目目录：{project_dir}\n"
+            "请先看项目里有什么，再设计角色框架并提交提案。"
+        ),
+        tools=[read_framework_schema, propose_change],
     )
     return BootstrapResult(
         text=result.final_text,
@@ -93,41 +89,6 @@ def run_bootstrap(
         events=result.events,
         steps=len(result.events),
     )
-
-
-def _scan(project_dir: Path, args: dict[str, Any]) -> dict[str, Any]:
-    """只读扫描：目录树 + 关键文件开头。深度与条数都有上限，避免大仓库拖垮一轮。"""
-    depth = min(int(args.get("depth") or 2), 4)
-    entries: list[str] = []
-    for path in sorted(project_dir.rglob("*")):
-        relative = path.relative_to(project_dir)
-        if any(part in SKIP_DIRS for part in relative.parts):
-            continue
-        if len(relative.parts) > depth:
-            continue
-        suffix = "/" if path.is_dir() else ""
-        entries.append(f"{relative.as_posix()}{suffix}")
-        if len(entries) >= SCAN_LIMIT:
-            entries.append("...(已截断)")
-            break
-
-    files: dict[str, str] = {}
-    for target in sorted(project_dir.iterdir()):
-        if not target.is_file():
-            continue
-        # README 的扩展名不固定（.md/.txt/无），按前缀匹配，其余按完整文件名
-        if target.name in INTERESTING or target.name.startswith("README"):
-            files[target.name] = _read_head(target)
-
-    return {"tree": entries, "files": files, "truncated": len(entries) >= SCAN_LIMIT}
-
-
-def _read_head(path: Path, limit: int = TEXT_LIMIT) -> str:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return f"读取失败：{exc}"
-    return text[:limit] + ("\n...(已截断)" if len(text) > limit else "")
 
 
 def _schema() -> dict[str, Any]:
@@ -164,61 +125,4 @@ def _schema() -> dict[str, Any]:
     }
 
 
-_TOOLS: list[dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "scan_project",
-            "description": "只读扫描项目目录结构与关键文件（README、AGENTS.md、构建配置）。",
-            "parameters": {
-                "type": "object",
-                "properties": {"depth": {"type": "integer", "description": "扫描深度，默认 2，最大 4"}},
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_framework_schema",
-            "description": "读取 .spindle 框架文件的格式与校验规则。",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "propose_change",
-            "description": "提交框架变更提案，人确认后由系统写入磁盘。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "type": {
-                        "type": "string",
-                        "enum": ["framework_create", "framework_repair"],
-                        "description": "首次创建用 framework_create，修复已有框架用 framework_repair",
-                    },
-                    "reason": {"type": "string", "description": "为什么这样设计，给人看"},
-                    "files": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "path": {"type": "string"},
-                                "content": {"type": "string"},
-                            },
-                            "required": ["path", "content"],
-                        },
-                    },
-                },
-                "required": ["type", "reason", "files"],
-            },
-        },
-    },
-]
-
-
-def dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
-__all__ = ["BootstrapResult", "run_bootstrap"]
+__all__ = ["BootstrapResult", "SYSTEM_PROMPT", "run_bootstrap"]

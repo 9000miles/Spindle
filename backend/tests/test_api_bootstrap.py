@@ -10,15 +10,22 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
-from app.models.client import ChatReply
-from app.runtime import loop
+from app.runtime import agent
+from fake_model import ScriptedChat, say, tool_call
 
-
-def _tool_reply(call_id: str, name: str, arguments: str) -> ChatReply:
-    return ChatReply(
-        text="",
-        tool_calls=({"id": call_id, "name": name, "arguments": arguments},),
-    )
+FILES = [
+    {"path": ".spindle/project.yaml", "content": "spindle_version: 1\nid: demo\nname: Demo\n"},
+    {
+        "path": ".spindle/organization.yaml",
+        "content": "version: 1\nroot: commander\nroles:\n"
+        "  - id: commander\n    reports_to: null\n    title: 总指挥\n",
+    },
+    {
+        "path": ".spindle/roles/commander/role.yaml",
+        "content": "id: commander\nname: 总指挥\ntype: commander\n"
+        "boundaries:\n  write: [.spindle/roles/commander/MEMORY.md]\n",
+    },
+]
 
 
 @pytest.fixture()
@@ -40,6 +47,11 @@ def _configure_models(client: TestClient) -> None:
     )
 
 
+def _patch_model(monkeypatch: pytest.MonkeyPatch, replies: list) -> None:
+    """把运行时拿到的模型换成假模型，其余链路（含 deepagents 图）全走真实实现。"""
+    monkeypatch.setattr(agent, "to_chat_model", lambda *_a, **_k: ScriptedChat(replies=replies))
+
+
 def test_propose_without_model_config_fails_clearly(client: TestClient) -> None:
     client.post("/api/projects", json={"name": "Demo", "id": "demo"})
     response = client.post("/api/projects/demo/framework/propose")
@@ -54,27 +66,16 @@ def test_propose_creates_pending_proposal(
     """模型提出提案后，提案应入库并出现在列表里。"""
     client.post("/api/projects", json={"name": "Demo", "id": "demo"})
     _configure_models(client)
-
-    files = (
-        '[{"path":".spindle/project.yaml","content":"spindle_version: 1\\nid: demo\\nname: Demo\\n"},'
-        '{"path":".spindle/organization.yaml","content":"version: 1\\nroot: commander\\nroles:\\n'
-        '  - id: commander\\n    reports_to: null\\n    title: 总指挥\\n"},'
-        '{"path":".spindle/roles/commander/role.yaml","content":"id: commander\\nname: 总指挥\\n'
-        'type: commander\\nboundaries:\\n  write: [.spindle/roles/commander/MEMORY.md]\\n"}]'
+    _patch_model(
+        monkeypatch,
+        [
+            tool_call("c1", "ls", path="/"),
+            tool_call(
+                "c2", "propose_change", type="framework_create", reason="单角色足够", files=FILES
+            ),
+            say("设计好了"),
+        ],
     )
-    replies = [
-        _tool_reply("c1", "scan_project", "{}"),
-        _tool_reply(
-            "c2",
-            "propose_change",
-            '{"type":"framework_create","reason":"单角色足够","files":' + files + "}",
-        ),
-    ]
-
-    def fake_chat(model, messages, *, tools=None, temperature=0.2):  # noqa: ANN001
-        return replies.pop(0)
-
-    monkeypatch.setattr(loop, "chat", fake_chat)
 
     response = client.post("/api/projects/demo/framework/propose")
     assert response.status_code == 201, response.text
