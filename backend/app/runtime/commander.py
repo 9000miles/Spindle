@@ -24,6 +24,8 @@ from app.runtime import agent
 
 # 提案回调：由编排层注入，运行时本身不碰数据库
 ProposeFn = Any
+# 任务编排回调：框架有效时由编排层注入；总指挥只提结构化参数，不直接改库
+TaskPort = Any
 
 SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent），是人与这个项目之间唯一的接口。
 
@@ -38,6 +40,7 @@ SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent），�
 - 先看项目再下结论，不要凭空假设项目内容。
 - 框架还没有或校验不过时，先为它设计一套组织：贴合这个项目实际的工作，角色数量以够用为准，不为齐全而堆角色。
 - 框架已存在时，正常回答问题；人要求调整组织时，用 propose_change 提交 role_create / role_update / organization_update 提案。
+- 框架已建立后，可以派活：先用 list_roles 确认角色，再用 create_task 建任务并自己判断 dispatch_mode（马上干/捎带干/排队），用 list_tasks 看进度。
 - 只提交 .spindle/ 下的文件：project.yaml、organization.yaml、roles/<id>/role.yaml。
 - 每个角色必须有 boundaries.write，且只能写自己的 .spindle/roles/<id>/MEMORY.md。
 - 提交提案后，用一两句话说明改了什么、为什么，然后结束。
@@ -54,13 +57,20 @@ def build_system_prompt(project_dir: Path) -> str:
     return SYSTEM_PROMPT.format(status=status, issues=issues)
 
 
-def build_tools(propose: ProposeFn) -> list[BaseTool]:
-    """总指挥的工具集：只读文件 + 读格式 + 提交提案。"""
+def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseTool]:
+    """总指挥的工具集：只读文件 + 读格式 + 提交提案；框架建立后加任务编排。"""
 
     @tool
     def read_framework_schema() -> dict[str, Any]:
         """读取 .spindle 框架文件的格式与校验规则。"""
         return _schema()
+
+    @tool
+    def list_roles() -> list[dict[str, str]]:
+        """列出当前组织的角色 id 与名称，派活前先确认角色存在。"""
+        if tasks is None:
+            return []
+        return [{"id": item["id"], "title": item["title"]} for item in tasks.list_roles()]
 
     @tool
     def propose_change(type: str, reason: str, files: list[dict[str, str]]) -> dict[str, Any]:
@@ -80,7 +90,49 @@ def build_tools(propose: ProposeFn) -> list[BaseTool]:
         proposal_id = propose(str(type or "framework_create"), files, text)
         return {"proposal_id": proposal_id, "status": "pending", "note": "提案已入库，等人确认"}
 
-    return [read_framework_schema, propose_change]
+    @tool
+    def create_task(
+        title: str,
+        acceptance_criteria: str,
+        assignee_role_id: str | None = None,
+        dispatch_mode: str = "now",
+    ) -> dict[str, Any]:
+        """建一条任务并指派给角色。dispatch_mode：now 立刻开工 / piggyback 捎带干 / queued 排队。
+
+        Args:
+            title: 任务标题
+            acceptance_criteria: 验收标准，指派后冻结
+            assignee_role_id: 执行角色 id，先建角色再派活
+            dispatch_mode: 由你判断——急着要就 now，手头有活顺手做就 piggyback，等后续触发就 queued
+        """
+        if tasks is None:
+            return {"error": "框架尚未建立，先设计组织并通过审批"}
+        clean_title = str(title or "").strip()
+        clean_criteria = str(acceptance_criteria or "").strip()
+        if not clean_title or not clean_criteria:
+            return {"error": "title 与 acceptance_criteria 都不能为空"}
+        role = str(assignee_role_id or "").strip() or None
+        if role is None:
+            return {"error": "必须指定 assignee_role_id，用 list_roles 查看可用角色"}
+        try:
+            task = tasks.create(
+                title=clean_title,
+                acceptance_criteria=clean_criteria,
+                assignee_role_id=role,
+                dispatch_mode=dispatch_mode,
+            )
+        except Exception as exc:
+            return {"error": str(exc)}
+        return {"task_id": task["id"], "state": task["state"], "dispatch_mode": task["dispatch_mode"]}
+
+    @tool
+    def list_tasks(state: str | None = None) -> list[dict[str, Any]]:
+        """查看当前项目的任务列表；带 state 可只看某一状态。"""
+        if tasks is None:
+            return []
+        return tasks.list(state)
+
+    return [read_framework_schema, propose_change, list_roles, create_task, list_tasks]
 
 
 def run_turn(
@@ -89,9 +141,10 @@ def run_turn(
     project_dir: Path,
     messages: Sequence[BaseMessage],
     propose: ProposeFn,
+    tasks: TaskPort | None = None,
     on_event: agent.EventSink | None = None,
 ) -> "TurnResult":
-    """跑一轮总指挥；messages 是完整对话历史。"""
+    """跑一轮总指挥；messages 是完整对话历史，tasks 在框架有效时注入。"""
     created: dict[str, str] = {}
 
     def record(type_: str, files: list[dict[str, str]], reason: str) -> str:
@@ -104,7 +157,7 @@ def run_turn(
         project_dir=project_dir,
         system_prompt=build_system_prompt(project_dir),
         messages=messages,
-        tools=build_tools(record),
+        tools=build_tools(record, tasks),
         on_event=on_event,
     )
     return TurnResult(

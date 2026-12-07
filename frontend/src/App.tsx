@@ -10,7 +10,8 @@ import SettingsPage from './pages/SettingsPage'
 import OpenDirectoryPage from './pages/OpenDirectoryPage'
 import ProposalsPage from './pages/ProposalsPage'
 import ProposalPage from './pages/ProposalPage'
-import PlaceholderPage from './pages/PlaceholderPage'
+import TasksPage from './pages/TasksPage'
+import TaskDetailPage from './pages/TaskDetailPage'
 
 export default function App() {
   return (
@@ -22,7 +23,8 @@ export default function App() {
         <Route index element={<ChatPage />} />
         <Route path="organization" element={<OrganizationPage />} />
         <Route path="roles/:roleId" element={<RolePage />} />
-        <Route path="tasks" element={<PlaceholderPage title="任务" milestone="M1" />} />
+        <Route path="tasks" element={<TasksPage />} />
+        <Route path="tasks/:taskId" element={<TaskDetailPage />} />
         <Route path="proposals" element={<ProposalsPage />} />
         <Route path="proposals/:proposalId" element={<ProposalPage />} />
         <Route path="settings" element={<ProjectSettingsPage />} />

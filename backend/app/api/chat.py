@@ -15,15 +15,18 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_projects, get_settings
+from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.config import Settings
 from app.domain.chat import ChatError, new_run_id, normalize_content
 from app.domain.project_service import ProjectService
 from app.orchestrator.chat import ChatService
 from app.orchestrator.proposals import ProposalService
 from app.orchestrator.runs import ActiveRuns, RunBusy
+from app.orchestrator.tasks import TaskPort
 from app.storage.chat import ChatStore
 from app.storage.events import EventStore
 from app.storage.proposals import ProposalStore
+from app.storage.tasks import TaskStore
 
 router = APIRouter(tags=["chat"])
 
@@ -75,6 +78,18 @@ def _service(
     projects: ProjectService = Depends(get_projects),
 ) -> ChatService:
     project_dir = projects.resolve_dir(project_id)
+    from app.api.task_runtime import dispatcher_for  # 延迟导入：注册表依赖本模块的 publish
+
+    dispatcher = dispatcher_for(project_id, settings=settings, projects=projects)
+    tasks = (
+        TaskPort(
+            store=TaskStore(settings.state_db),
+            dispatcher=dispatcher,
+            project_dir=project_dir,
+        )
+        if check_framework(project_dir)[0] == FRAMEWORK_VALID
+        else None
+    )
 
     def publish_for(type_: str, run_id: str, payload: dict[str, Any]) -> None:
         publish(project_id, type_, run_id, payload)
@@ -88,6 +103,7 @@ def _service(
         project_id=project_id,
         project_dir=project_dir,
         proposals=ProposalService(ProposalStore(settings.state_db), project_dir),
+        tasks=tasks,
         publish=publish_for,
         on_done=done_for,
     )

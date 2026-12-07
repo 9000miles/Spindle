@@ -18,6 +18,7 @@ from app.domain.task import (
     TaskError,
     check_transition,
     normalize_criteria,
+    normalize_dispatch_mode,
     normalize_title,
 )
 
@@ -36,10 +37,12 @@ class TaskStore:
         reviewer_role_id: str | None = None,
         parent_task_id: str | None = None,
         task_id: str | None = None,
+        dispatch_mode: str | None = None,
     ) -> Task:
         """建任务；初始状态是 created，指派是单独的迁移。"""
         clean_title = normalize_title(title)
         clean_criteria = normalize_criteria(acceptance_criteria)
+        mode = normalize_dispatch_mode(dispatch_mode)
         stamp = now_iso()
         new_id = task_id or _new_id()
         conn = init_db(self._db_path)
@@ -47,9 +50,9 @@ class TaskStore:
             conn.execute(
                 """INSERT INTO tasks
                    (id, project_id, title, state, assignee_role_id, reviewer_role_id,
-                    acceptance_criteria, parent_task_id, artifact_paths, summary, attempt,
-                    created_at, updated_at)
-                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, '[]', '', 1, ?, ?)""",
+                    acceptance_criteria, dispatch_mode, parent_task_id, artifact_paths,
+                    summary, attempt, created_at, updated_at)
+                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, '[]', '', 1, ?, ?)""",
                 (
                     new_id,
                     project_id,
@@ -57,6 +60,7 @@ class TaskStore:
                     assignee_role_id,
                     reviewer_role_id,
                     clean_criteria,
+                    mode,
                     parent_task_id,
                     stamp,
                     stamp,
@@ -112,6 +116,7 @@ class TaskStore:
         summary: str | None = None,
         artifact_paths: list[str] | None = None,
         attempt: int | None = None,
+        assignee_role_id: str | None = None,
     ) -> Task:
         """迁移状态并在同一事务写 task.state_changed 事件。
 
@@ -140,6 +145,9 @@ class TaskStore:
             if attempt is not None:
                 sets.append("attempt = ?")
                 values.append(attempt)
+            if assignee_role_id is not None:
+                sets.append("assignee_role_id = ?")
+                values.append(assignee_role_id)
             values.extend([project_id, task_id])
             conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE project_id = ? AND id = ?", values)
             conn.execute(
@@ -238,6 +246,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         state=row["state"],
         assignee_role_id=row["assignee_role_id"],
         reviewer_role_id=row["reviewer_role_id"],
+        dispatch_mode=row["dispatch_mode"] if "dispatch_mode" in row.keys() else "now",
         acceptance_criteria=row["acceptance_criteria"],
         parent_task_id=row["parent_task_id"],
         artifact_paths=tuple(json.loads(row["artifact_paths"] or "[]")),

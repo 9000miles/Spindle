@@ -46,6 +46,12 @@ TRANSITIONS: dict[str, frozenset[str]] = {
 # 这些目标状态必须有 supervision.reviewed 事件才能进入
 NEEDS_SUPERVISION = frozenset({REWORK, ASSIGNED, ESCALATED})
 
+# 执行时机：总指挥派活时自己判断，而不是一律指派即开工
+DISPATCH_NOW = "now"  # 立刻开工
+DISPATCH_PIGGYBACK = "piggyback"  # 捎带干：不立刻开工，等手头这批告一段落
+DISPATCH_QUEUED = "queued"  # 排队：等显式触发或后续调度
+DISPATCH_MODES = frozenset({DISPATCH_NOW, DISPATCH_PIGGYBACK, DISPATCH_QUEUED})
+
 TITLE_LIMIT = 200
 CRITERIA_LIMIT = 8000
 
@@ -66,6 +72,7 @@ class Task:
     state: str
     assignee_role_id: str | None = None
     reviewer_role_id: str | None = None
+    dispatch_mode: str = DISPATCH_NOW
     acceptance_criteria: str = ""
     parent_task_id: str | None = None
     artifact_paths: tuple[str, ...] = ()
@@ -89,6 +96,16 @@ def check_transition(source: str, target: str) -> None:
         raise IllegalTransition(f"未知状态：{source}")
     if target not in TRANSITIONS[source]:
         raise IllegalTransition(f"任务不能从 {source} 迁移到 {target}")
+
+
+def normalize_dispatch_mode(mode: str | None) -> str:
+    """派活方式必须三选一；缺省按「立刻开工」，非法值报错而不是静默当排队。"""
+    if mode is None or str(mode).strip() == "":
+        return DISPATCH_NOW
+    value = str(mode).strip()
+    if value not in DISPATCH_MODES:
+        raise TaskError(f"未知的执行时机：{value}")
+    return value
 
 
 def normalize_title(title: str) -> str:
@@ -128,6 +145,10 @@ __all__ = [
     "BLOCKED",
     "CANCELLED",
     "CREATED",
+    "DISPATCH_MODES",
+    "DISPATCH_NOW",
+    "DISPATCH_PIGGYBACK",
+    "DISPATCH_QUEUED",
     "ESCALATED",
     "NEEDS_SUPERVISION",
     "REVIEWING",
@@ -143,6 +164,7 @@ __all__ = [
     "can_transition",
     "check_transition",
     "new_task_id",
+    "normalize_dispatch_mode",
     "normalize_criteria",
     "normalize_title",
 ]

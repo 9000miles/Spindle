@@ -84,6 +84,17 @@ const STATUS_TEXT: Record<string, string> = {
   rejected: '已驳回',
   applied: '已应用',
   failed: '应用失败',
+  created: '已创建',
+  assigned: '已指派',
+  running: '进行中',
+  submitted: '已提交',
+  reviewing: '审查中',
+  supervising: '复盘中',
+  rework: '返工',
+  awaiting_human: '待人确认',
+  accepted: '已验收',
+  blocked: '受阻',
+  cancelled: '已取消',
 }
 
 export function StatusDot({ status }: { status: string }) {

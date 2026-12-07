@@ -35,6 +35,7 @@ class ChatService:
         proposals: ProposalService,
         publish: Callable[[str, str, dict[str, Any]], None],
         on_done: Callable[[str], None],
+        tasks: Any | None = None,
     ) -> None:
         self._store = store
         self._home = home
@@ -43,6 +44,7 @@ class ChatService:
         self._proposals = proposals
         self._publish = publish
         self._on_done = on_done
+        self._tasks = tasks  # 框架有效时才注入；bootstrap 阶段总指挥没有任务工具
 
     def send(self, content: str, *, run_id: str) -> Message:
         """落一条用户消息并启动后台运行；返回刚写入的消息。"""
@@ -85,6 +87,7 @@ class ChatService:
                 project_dir=self._project_dir,
                 messages=messages,
                 propose=self._propose,
+                tasks=self._tasks,
                 on_event=lambda event: self._forward(run_id, event),
             )
             text = turn.final_text or "（这一轮没有输出）"

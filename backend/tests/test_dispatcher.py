@@ -1,0 +1,189 @@
+"""最小调度器测试：执行时机分流、写锁排队、提交后状态迁移。
+
+模型调用点在 executor.run_task 上打桩，测的是调度本身，不联网、不跑假图。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.bootstrap.schema import load_framework
+from app.domain import task as t
+from app.scheduler.dispatcher import DispatcherError, TaskDispatcher
+from app.storage.events import EventStore
+from app.storage.locks import PathLocks
+from app.storage.tasks import TaskStore
+
+from test_bootstrap import (  # type: ignore[import-not-found]
+    COMMANDER_ROLE,
+    ORGANIZATION_YAML,
+    PROJECT_YAML,
+    WRITER_ROLE,
+)
+
+
+def _project(tmp_path: Path) -> Path:
+    spindle = tmp_path / ".spindle"
+    (spindle / "roles" / "commander").mkdir(parents=True)
+    (spindle / "roles" / "writer").mkdir(parents=True)
+    (spindle / "project.yaml").write_text(PROJECT_YAML, encoding="utf-8")
+    (spindle / "organization.yaml").write_text(ORGANIZATION_YAML, encoding="utf-8")
+    (spindle / "roles" / "commander" / "role.yaml").write_text(COMMANDER_ROLE, encoding="utf-8")
+    (spindle / "roles" / "writer" / "role.yaml").write_text(WRITER_ROLE, encoding="utf-8")
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    return tmp_path
+
+
+def _dispatcher(tmp_path: Path, project_dir: Path, events: list[Any] | None = None) -> TaskDispatcher:
+    published: list[Any] = events if events is not None else []
+    return TaskDispatcher(
+        tasks=TaskStore(tmp_path / "state.db"),
+        locks=PathLocks(tmp_path / "state.db"),
+        events=EventStore(tmp_path / "state.db"),
+        home=tmp_path / "home",
+        project_id="p1",
+        project_dir=project_dir,
+        publish=lambda pid, kind, run_id, payload: published.append((kind, payload)),
+    )
+
+
+def _assigned(
+    tmp_path: Path, *, mode: str = t.DISPATCH_NOW, assignee: str = "writer"
+) -> t.Task:
+    task = TaskStore(tmp_path / "state.db").create(
+        project_id="p1",
+        title="写文档",
+        acceptance_criteria="有 README",
+        assignee_role_id=assignee,
+        dispatch_mode=mode,
+    )
+    return TaskStore(tmp_path / "state.db").transition(
+        project_id="p1", task_id=task.id, target=t.ASSIGNED, actor_type="commander"
+    )
+
+
+class _Submitted:
+    submitted = True
+    summary = "写完了"
+    artifact_paths = ["docs/README.md"]
+
+
+class _NotSubmitted:
+    submitted = False
+    summary = ""
+    artifact_paths: list[str] = []
+
+
+def test_deferred_task_does_not_start(tmp_path: Path) -> None:
+    """捎带干/排队不立刻起线程，只记一条 deferred 事件。"""
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    for mode in (t.DISPATCH_PIGGYBACK, t.DISPATCH_QUEUED):
+        task = _assigned(tmp_path, mode=mode)
+        assert dispatcher.dispatch(task) is False
+        assert dispatcher.current_runs() == {}
+        assert task.state == t.ASSIGNED
+
+
+def test_now_task_runs_and_submits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """马上干：跑完模型后显式提交，状态从 assigned 走到 submitted。"""
+    import app.scheduler.dispatcher as dispatcher_module
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
+
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    task = _assigned(tmp_path)
+    assert dispatcher.dispatch(task) is True
+
+    import time
+
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+        if (moved is not None and moved.state in (t.SUBMITTED, t.BLOCKED)) and not dispatcher.current_runs():
+            break
+        time.sleep(0.02)
+    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+    assert moved is not None
+    assert moved.state == t.SUBMITTED
+    assert moved.summary == "写完了"
+    assert dispatcher.current_runs() == {}
+
+
+def test_no_submit_blocks_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """角色不提交结果就进 blocked，不能静默当成功。"""
+    import app.scheduler.dispatcher as dispatcher_module
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _NotSubmitted())
+
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    task = _assigned(tmp_path)
+    dispatcher.dispatch(task)
+    import time
+
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+        assert moved is not None
+        if moved.state == t.BLOCKED:
+            break
+        time.sleep(0.02)
+    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+    assert moved is not None
+    assert moved.state == t.BLOCKED
+
+
+def test_lock_conflict_blocks_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """另一个运行占着写路径时，当前任务进 blocked，不硬闯。"""
+    import app.scheduler.dispatcher as dispatcher_module
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
+
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    PathLocks(tmp_path / "state.db").acquire(
+        project_id="p1", paths=["docs/**"], task_id="other", run_id="other-run"
+    )
+    task = _assigned(tmp_path)
+    dispatcher.dispatch(task)
+    import time
+
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+        assert moved is not None
+        if moved.state == t.BLOCKED:
+            break
+        time.sleep(0.02)
+    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+    assert moved is not None
+    assert moved.state == t.BLOCKED
+
+
+def test_manual_trigger_rejects_non_assigned(tmp_path: Path) -> None:
+    """只有 assigned 的任务能手动触发，跑起来之后不能再触发第二次。"""
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    task = _assigned(tmp_path, mode=t.DISPATCH_QUEUED)
+    TaskStore(tmp_path / "state.db").transition(
+        project_id="p1", task_id=task.id, target=t.RUNNING, actor_type="system"
+    )
+    with pytest.raises(DispatcherError):
+        dispatcher.start_queued(task.id)
+
+
+def test_unknown_role_is_rejected(tmp_path: Path) -> None:
+    """指派不存在的角色必须报错，不能猜一个默认角色。"""
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    task = _assigned(tmp_path, assignee="不存在")
+    with pytest.raises(DispatcherError):
+        dispatcher.dispatch(task)

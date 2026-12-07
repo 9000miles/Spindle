@@ -1,0 +1,111 @@
+/** 任务页：看得到状态、执行时机和产出；排队任务可在这里手动放行。 */
+import { useState } from 'react'
+import { Link, useOutletContext, useParams } from 'react-router-dom'
+import { api, type Project, type Task, type TaskState } from '../api'
+import { useAsync } from '../components/useAsync'
+import { Button, Empty, ErrorNote, Panel, StatusDot } from '../components/ui'
+import './tasks.css'
+
+const STATE_TEXT: Record<TaskState, string> = {
+  created: '已创建',
+  assigned: '已指派',
+  running: '进行中',
+  submitted: '已提交',
+  reviewing: '审查中',
+  supervising: '复盘中',
+  rework: '返工',
+  awaiting_human: '待人确认',
+  accepted: '已验收',
+  blocked: '受阻',
+  cancelled: '已取消',
+}
+
+const MODE_TEXT: Record<string, string> = {
+  now: '马上干',
+  piggyback: '捎带干',
+  queued: '排队',
+}
+
+const ACTIVE_STATES: TaskState[] = ['assigned', 'running']
+
+export default function TasksPage() {
+  const project = useOutletContext<Project>()
+  const { projectId = '' } = useParams()
+  const { data, error, loading, reload } = useAsync(
+    () => api.listTasks(projectId),
+    [projectId],
+  )
+  const [stateFilter, setStateFilter] = useState<string>('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<unknown>(null)
+
+  const tasks = (data?.tasks ?? []).filter((task) => !stateFilter || task.state === stateFilter)
+
+  async function start(task: Task) {
+    setBusy(task.id)
+    setActionError(null)
+    try {
+      const result = await api.startTask(projectId, task.id)
+      if ('error' in result) {
+        setActionError(new Error(result.error))
+      } else {
+        reload()
+      }
+    } catch (cause) {
+      setActionError(cause)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <>
+      <header className="page-head">
+        <div>
+          <span className="label">项目 · 任务</span>
+          <h1 className="page-title">{project.name}</h1>
+        </div>
+        <div className="page-actions">
+          <select value={stateFilter} onChange={(event) => setStateFilter(event.target.value)} aria-label="按状态筛选">
+            <option value="">全部状态</option>
+            {Object.entries(STATE_TEXT).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+          <Link to={`/projects/${projectId}`}><Button>回对话</Button></Link>
+        </div>
+      </header>
+
+      <ErrorNote error={error ?? actionError} />
+
+      {loading && !data ? (
+        <p className="empty">载入中…</p>
+      ) : tasks.length === 0 ? (
+        <Empty>还没有任务。在项目对话里让总指挥派活。</Empty>
+      ) : (
+        <Panel title={`${tasks.length} 条任务`} flush>
+          <ul className="task-list">
+            {tasks.map((task) => (
+              <li key={task.id} className="task-row">
+                <div className="task-main">
+                  <Link to={`/projects/${projectId}/tasks/${task.id}`} className="task-title">{task.title}</Link>
+                  <span className="task-id mono">{task.id}</span>
+                </div>
+                <div className="task-meta">
+                  <StatusDot status={task.state} />
+                  <span className="label">{MODE_TEXT[task.dispatch_mode] ?? task.dispatch_mode}</span>
+                  {task.assignee_role_id ? <span className="label">{task.assignee_role_id}</span> : null}
+                </div>
+                {ACTIVE_STATES.includes(task.state) ? (
+                  <Button onClick={() => start(task)} disabled={busy === task.id} title="手动放行这个任务">
+                    {busy === task.id ? '放行中…' : '放行'}
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
+    </>
+  )
+}

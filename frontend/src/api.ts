@@ -99,6 +99,26 @@ export interface ModelTestResult {
   has_key?: boolean
 }
 
+export type TaskState =
+  | 'created' | 'assigned' | 'running' | 'submitted' | 'reviewing'
+  | 'supervising' | 'rework' | 'awaiting_human' | 'accepted'
+  | 'blocked' | 'cancelled'
+export type DispatchMode = 'now' | 'piggyback' | 'queued'
+
+export interface Task {
+  id: string
+  title: string
+  state: TaskState
+  assignee_role_id: string | null
+  reviewer_role_id: string | null
+  dispatch_mode: DispatchMode
+  acceptance_criteria: string
+  summary: string
+  artifact_paths: string[]
+  created_at: string
+  updated_at: string
+}
+
 export type MessageKind = 'user' | 'assistant' | 'system'
 
 export interface ChatMessage {
@@ -229,6 +249,20 @@ export const api = {
       has_key?: boolean
       error?: string
     }>(`/api/projects/${projectId}/model`),
+
+  listTasks: (projectId: string, state?: string) =>
+    request<{ tasks: Task[] }>(
+      `/api/projects/${projectId}/tasks${state ? `?state=${state}` : ''}`,
+    ),
+
+  getTask: (projectId: string, taskId: string) =>
+    request<{ task: Task } | { error: string }>(`/api/projects/${projectId}/tasks/${taskId}`),
+
+  startTask: (projectId: string, taskId: string) =>
+    request<{ task_id: string; started: boolean } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/start`,
+      { method: 'POST' },
+    ),
 
   getMessages: (projectId: string) =>
     request<ChatHistory>(`/api/projects/${projectId}/messages`),

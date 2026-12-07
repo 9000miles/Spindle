@@ -1,0 +1,91 @@
+"""任务编排端口：给总指挥工具用的窄接口。
+
+编排层职责：把「建任务 + 指派 + 按执行时机调度」合成一次原子操作，
+总指挥只提交结构化参数，碰不到数据库与调度器内部结构。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from app.bootstrap.schema import FrameworkError, load_framework
+from app.domain import task as t
+from app.scheduler.dispatcher import TaskDispatcher
+from app.storage.tasks import TaskStore
+
+
+class TaskPortError(RuntimeError):
+    """任务编排的用户可见错误。"""
+
+
+class TaskPort:
+    """总指挥的任务工具入口；所有方法返回可序列化的 dict/list。"""
+
+    def __init__(self, *, store: TaskStore, dispatcher: TaskDispatcher, project_dir: Path) -> None:
+        self._store = store
+        self._dispatcher = dispatcher
+        self._project_dir = project_dir
+
+    def list_roles(self) -> list[dict[str, str]]:
+        """只用框架里的真实角色，不猜、不造默认组织。"""
+        try:
+            framework = load_framework(self._project_dir)
+        except FrameworkError as exc:
+            raise TaskPortError(f"框架校验不过：{'；'.join(exc.errors[:3])}") from exc
+        return [{"id": role.id, "title": role.title} for role in framework.roles]
+
+    def create(
+        self,
+        *,
+        title: str,
+        acceptance_criteria: str,
+        assignee_role_id: str,
+        dispatch_mode: str = t.DISPATCH_NOW,
+    ) -> dict[str, Any]:
+        """建任务并当场指派：验收标准与执行时机在这一步定下，之后冻结。"""
+        roles = {role["id"] for role in self.list_roles()}
+        if assignee_role_id not in roles:
+            raise TaskPortError(f"角色不存在：{assignee_role_id}")
+        mode = t.normalize_dispatch_mode(dispatch_mode)
+        task = self._store.create(
+            project_id=self._dispatcher.project_id,
+            title=title,
+            acceptance_criteria=acceptance_criteria,
+            dispatch_mode=mode,
+        )
+        assigned = self._store.transition(
+            project_id=self._dispatcher.project_id,
+            task_id=task.id,
+            target=t.ASSIGNED,
+            actor_type="commander",
+            actor_id=assignee_role_id,
+            reason="总指挥指派",
+            assignee_role_id=assignee_role_id,
+        )
+        self._dispatcher.dispatch(assigned)
+        return {
+            "id": assigned.id,
+            "state": assigned.state,
+            "assignee_role_id": assigned.assignee_role_id,
+            "dispatch_mode": assigned.dispatch_mode,
+        }
+
+    def list(self, state: str | None = None) -> list[dict[str, Any]]:
+        """任务列表；字段收敛到前端实际要显示的几列。"""
+        items = self._store.list(self._dispatcher.project_id, state=state)
+        return [
+            {
+                "id": item.id,
+                "title": item.title,
+                "state": item.state,
+                "assignee_role_id": item.assignee_role_id,
+                "dispatch_mode": item.dispatch_mode,
+                "summary": item.summary,
+                "created_at": item.created_at,
+            }
+            for item in items
+        ]
+
+
+__all__ = ["TaskPort", "TaskPortError"]
