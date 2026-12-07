@@ -12,6 +12,7 @@ from app.api.deps import get_projects, get_settings
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
 from app.domain.proposal import Proposal
+from app.orchestrator import bootstrap
 from app.orchestrator.proposals import ProposalService
 from app.storage.proposals import ProposalStore
 
@@ -77,6 +78,32 @@ def _detail(proposal: Proposal) -> dict:
     data = _summary(proposal)
     data["files"] = [{"path": f.path, "content": f.content} for f in proposal.files]
     return data
+
+
+@router.post("/api/projects/{project_id}/framework/propose", status_code=201)
+def propose_framework(
+    project_id: str,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+    store: ProposalStore = Depends(_store),
+) -> dict:
+    """触发总指挥跑一轮 bootstrap，产出框架提案。模型未配置时明确报错。"""
+    view = projects.get(project_id)
+    project_dir = projects.resolve_dir(project_id)
+    service = ProposalService(store, project_dir)
+    result = bootstrap.run(
+        home=settings.home,
+        project_id=project_id,
+        project_name=view.name,
+        project_dir=project_dir,
+        service=service,
+    )
+    return {
+        "text": result.text,
+        "proposal_id": result.proposal_id,
+        "events": result.events,
+        "steps": result.steps,
+    }
 
 
 @router.get("/api/projects/{project_id}/proposals")

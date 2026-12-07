@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app import __version__
+from app.api import models as models_api
 from app.api import projects as projects_api
 from app.api import proposals as proposals_api
 from app.api.deps import get_projects, get_settings
@@ -22,6 +23,8 @@ from app.core.config import Settings, load_settings
 from app.core.db import init_db
 from app.domain.project import ProjectError
 from app.domain.proposal import ProposalError
+from app.models.config import ModelNotConfigured
+from app.orchestrator.bootstrap import BootstrapError
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -59,6 +62,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """框架校验失败要带上全部错误项，前端据此提示要修什么。"""
         return JSONResponse({"detail": str(exc), "errors": exc.errors}, status_code=400)
 
+    @app.exception_handler(ModelNotConfigured)
+    async def model_config_error_handler(_: Request, exc: ModelNotConfigured) -> JSONResponse:
+        """模型未配置属于配置缺失，用 400 让前端引导去设置页，不回退到任何默认模型。"""
+        return JSONResponse({"detail": str(exc), "code": "model_not_configured"}, status_code=400)
+
+    @app.exception_handler(BootstrapError)
+    async def bootstrap_error_handler(_: Request, exc: BootstrapError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc), "code": "bootstrap_failed"}, status_code=400)
+
     @app.get("/api/health")
     def health() -> dict:
         return {
@@ -70,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(projects_api.router)
     app.include_router(proposals_api.router)
+    app.include_router(models_api.router)
     return app
 
 
