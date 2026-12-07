@@ -53,6 +53,25 @@ export function MessageStream({
       </div>
 
       <nav className="markrail" aria-label="我的消息定位">
+        {/* 悬浮整条轨即一次总览所有我的消息，省去逐点悬浮。 */}
+        <div className="markrail-overview" aria-label="我的消息总览">
+          <div className="ov-title">我的消息 · {mine.length} 条</div>
+          {mine.map((item, index) => (
+            <button
+              key={item.id}
+              className={current === item.id ? 'ov-row active' : 'ov-row'}
+              onClick={() => {
+                setActive(item.id)
+                document
+                  .getElementById(`msg-${item.id}`)
+                  ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+              }}
+            >
+              <span className="ov-no mono">{index + 1}</span>
+              <span className="ov-text">{item.content.slice(0, 14)}</span>
+            </button>
+          ))}
+        </div>
         {mine.map((item) => (
           <button
             key={item.id}
@@ -64,9 +83,7 @@ export function MessageStream({
                 .getElementById(`msg-${item.id}`)
                 ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
             }}
-          >
-            <span className="peek">{item.content.slice(0, 120)}</span>
-          </button>
+          />
         ))}
       </nav>
     </div>
