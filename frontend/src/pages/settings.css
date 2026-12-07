@@ -3,6 +3,35 @@
   color: #a9c8b4;
 }
 
+.model-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+.model-option {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 5px 9px;
+  cursor: pointer;
+}
+.model-option:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: var(--dim);
+}
+.model-option.active {
+  color: var(--fg);
+  border-color: var(--fg);
+  cursor: default;
+}
+.model-option:disabled:not(.active) {
+  opacity: 0.5;
+  cursor: wait;
+}
+
 .kv {
   margin: 0;
   display: grid;

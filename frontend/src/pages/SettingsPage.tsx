@@ -11,6 +11,29 @@ export default function SettingsPage() {
   const [test, setTest] = useState<ModelTestResult | null>(null)
   const [busy, setBusy] = useState(false)
   const [testError, setTestError] = useState<unknown>(null)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<unknown>(null)
+
+  // 供应商与模型都来自配置，前端不内置模型清单；切换只改全局 default。
+  function availableModels(): Array<{ provider: string; model: string }> {
+    if (!data) return []
+    return data.providers.flatMap((provider) =>
+      provider.models.map((model) => ({ provider: provider.name, model })),
+    )
+  }
+
+  async function switchModel(provider: string, model: string) {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await api.updateDefaultModel(provider, model)
+      await reload()
+    } catch (cause) {
+      setSaveError(cause)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   async function runTest() {
     setBusy(true)
@@ -39,7 +62,7 @@ export default function SettingsPage() {
         </div>
       </header>
 
-      <ErrorNote error={error ?? testError} />
+      <ErrorNote error={error ?? testError ?? saveError} />
 
       {test ? (
         <p className={test.ok ? 'note note-ok' : 'note note-bad'}>
@@ -54,12 +77,29 @@ export default function SettingsPage() {
       ) : data ? (
         <>
           <Panel title="默认模型">
-            <dl className="kv">
-              <dt className="label">provider</dt>
-              <dd className="mono">{data.default.provider}</dd>
-              <dt className="label">model</dt>
-              <dd className="mono">{data.default.model}</dd>
-            </dl>
+            <p className="hint">
+              当前：<code className="mono">{data.default.provider} / {data.default.model}</code>
+            </p>
+            <div className="model-switch">
+              {availableModels().map((item) => {
+                const active =
+                  item.provider === data.default.provider && item.model === data.default.model
+                return (
+                  <button
+                    key={`${item.provider}/${item.model}`}
+                    type="button"
+                    className={`model-option${active ? ' active' : ''}`}
+                    disabled={saving || active}
+                    onClick={() => switchModel(item.provider, item.model)}
+                  >
+                    {item.model}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="hint disabled-hint">
+              切换后新任务使用所选模型；已有任务不受影响。列表来自工作区配置。
+            </p>
           </Panel>
 
           <Panel title="供应商" flush>

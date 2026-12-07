@@ -101,6 +101,12 @@ def test_write_paths_become_allow_rules() -> None:
     assert permissions[1].paths == ["/src"]
 
 
+def test_directory_write_path_covers_children(tmp_path: Path) -> None:
+    """role.yaml 常见的 `docs/` 目录边界必须覆盖子文件，不能第一条就落到 deny。"""
+    permissions = agent.write_permissions(["docs/"])
+    assert permissions[0].paths == ["/docs{,/**}"]
+
+
 def test_write_paths_drop_escapes() -> None:
     """绝对路径与 `..` 一律丢弃，边界不能靠角色定义自己守住。"""
     permissions = agent.write_permissions(["/etc/passwd", "../outside", ""])
@@ -125,6 +131,25 @@ def test_executor_writes_inside_boundary(tmp_path: Path) -> None:
     )
     assert result.final_text == "写好了"
     assert (project / "docs" / "a.md").read_text(encoding="utf-8") == "内容"
+
+
+def test_executor_directory_boundary_writes_child(tmp_path: Path) -> None:
+    """`docs/` 目录边界要能让执行角色真的写入 docs/README.md。"""
+    project = _project(tmp_path)
+    (project / "docs").mkdir()
+    result = agent.run(
+        ScriptedChat(
+            replies=[
+                tool_call("c1", "write_file", file_path="/docs/README.md", content="真内容"),
+                say("写好了"),
+            ]
+        ),
+        project_dir=project,
+        system_prompt="你是执行角色",
+        messages=[HumanMessage(content="写文件")],
+        write_paths=["docs/"],
+    )
+    assert (project / "docs" / "README.md").read_text(encoding="utf-8") == "真内容"
 
 
 def test_executor_cannot_write_outside_boundary(tmp_path: Path) -> None:

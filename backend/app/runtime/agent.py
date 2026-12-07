@@ -98,7 +98,11 @@ def _virtual_pattern(raw: str) -> str | None:
     # 盘符开头的写法（C:/x）同样是绝对路径
     if len(cleaned) > 1 and cleaned[1] == ":":
         return None
-    return f"/{cleaned.strip('/')}"
+    # 目录型边界（docs/）只匹配目录本身，必须加 /** 才能覆盖子文件。
+    # brace 语法让一个规则同时允许目录与整棵子树，且不改变 already-glob 的边界。
+    directory = cleaned.endswith("/")
+    pattern = f"/{cleaned.strip('/')}"
+    return f"{pattern}{{,/**}}" if directory else pattern
 
 
 def run(

@@ -235,6 +235,13 @@ export const api = {
 
   getModels: () => request<ModelSettings>('/api/settings/models'),
 
+  // 切换全局默认模型：只改 default，不碰供应商与密钥。
+  updateDefaultModel: (provider: string, model: string) =>
+    request<ModelSettings>('/api/settings/models', {
+      method: 'PUT',
+      body: JSON.stringify({ default: { provider, model } }),
+    }),
+
   testModel: () => request<ModelTestResult>('/api/settings/models/test', { method: 'POST' }),
 
   testProjectModel: (projectId: string) =>
