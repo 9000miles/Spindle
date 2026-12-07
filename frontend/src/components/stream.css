@@ -153,25 +153,57 @@
   overflow: auto;
 }
 
-/* 我的消息定位轨：每个点对应一条我发出的消息。 */
+/* 我的消息定位轨：菱形，未点过默认最后一条实心，点击切到该条并平滑定位。 */
 .markrail {
   flex: 0 0 28px;
   border-left: 1px solid var(--line2);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 24px 0;
-  overflow-y: auto;
+  overflow: visible;
 }
-.markrail-dot {
+.mark {
+  position: relative;
   flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
+  width: 20px;
+  height: 26px;
   padding: 0;
-  border: 1px solid var(--accent-deep);
-  background: var(--ink2);
+  border: none;
+  background: none;
   cursor: pointer;
+}
+.mark::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: 7px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--faint);
+  background: var(--ink2);
   transform: rotate(45deg);
 }
-.markrail-dot:hover { background: var(--accent); border-color: var(--accent); }
+.mark:hover::after,
+.mark:focus-visible::after { border-color: var(--accent-hi); background: var(--ink4); }
+.mark.active::after { background: var(--accent-hi); border-color: var(--accent-hi); }
+/* 悬浮预览：点之前先看到这条消息写了什么。 */
+.mark .peek {
+  display: none;
+  position: absolute;
+  right: calc(100% + 10px);
+  top: -6px;
+  width: 280px;
+  padding: 8px 10px;
+  background: var(--ink2);
+  border: 1px solid var(--line);
+  font: 12px/1.5 var(--sans);
+  color: var(--dim);
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+  z-index: 5;
+}
+.mark:hover .peek,
+.mark:focus-visible .peek { display: block; }

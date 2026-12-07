@@ -34,3 +34,11 @@ def test_project_list_has_card_aggregates(client: TestClient) -> None:
     assert project["role_count"] == 0  # 框架尚未建立
     assert project["task_count"] == 0
     assert project["last_activity"] is None
+
+
+def test_conversations_endpoint_lists_per_session_summaries(client: TestClient) -> None:
+    """对话块接口：项目存在即 200，返回 conversations 列表。"""
+    client.post("/api/projects", json={"name": "demo"})
+    response = client.get("/api/projects/demo/conversations")
+    assert response.status_code == 200
+    assert response.json() == {"conversations": []}

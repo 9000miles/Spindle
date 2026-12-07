@@ -209,6 +209,17 @@ def list_messages(
     }
 
 
+@router.get("/api/projects/{project_id}/conversations")
+def list_conversations(
+    project_id: str,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """对话块总览：每个会话最近一条往来，供总指挥页一屏看清所有角色线程。"""
+    projects.get(project_id)
+    return {"conversations": ChatStore(settings.state_db).summaries(project_id)}
+
+
 @router.get("/api/projects/{project_id}/events/stream")
 async def stream_events(
     project_id: str,

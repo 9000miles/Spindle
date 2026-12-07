@@ -78,6 +78,22 @@ def test_history_for_llm_skips_system_messages(store: ChatStore) -> None:
     ]
 
 
+def test_summaries_report_latest_message_per_session(store: ChatStore) -> None:
+    """对话块只取每个会话最后一条往来，空会话不出现。"""
+    commander = store.ensure_session("proj")
+    role = store.ensure_session("proj", "role:dev")
+    store.ensure_session("proj", "role:qa")  # 空会话不该出现在对话块里
+    store.add_message(session_id=commander.id, kind=KIND_USER, content="旧")
+    store.add_message(session_id=commander.id, kind=KIND_ASSISTANT, content="总指挥最新")
+    store.add_message(session_id=role.id, kind=KIND_USER, content="开发最新")
+    summaries = store.summaries("proj")
+    assert len(summaries) == 2
+    by_type = {row["session_type"]: row for row in summaries}
+    assert by_type["commander"]["last_content"] == "总指挥最新"
+    assert by_type["role:dev"]["last_content"] == "开发最新"
+    assert store.summaries("other") == []
+
+
 def test_add_message_rejects_unknown_kind(store: ChatStore) -> None:
     session = store.ensure_session("proj")
     with pytest.raises(ChatError):

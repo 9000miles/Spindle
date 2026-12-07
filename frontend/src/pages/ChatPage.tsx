@@ -71,6 +71,15 @@ export default function ChatPage() {
         </div>
       </header>
 
+      <div className="orch-bar">
+        <span className="gate">◇</span>
+        <span>
+          {target
+            ? '点名对话 · 消息先经总指挥编排，回复由该角色按自身人格撰写'
+            : '总指挥是唯一入口 · 所有消息先到这里编排，再决定谁回复、派什么任务'}
+        </span>
+      </div>
+
       <div className="chat-body">
         <div className="chat-main">
           <MessageStream
@@ -115,6 +124,7 @@ export default function ChatPage() {
           onOpenTask={(task) => setDrawer({ kind: 'task', task })}
           onOpenRole={(role) => setDrawer({ kind: 'role', role })}
           onEnterRole={(role) => enterRole(role, 'org')}
+          onEnterRoleById={enterRoleById}
         />
       </div>
 

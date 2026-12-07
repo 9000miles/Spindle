@@ -1,6 +1,13 @@
-/** 工作台右侧面板：任务与组织两个 tab，内容可筛选搜索；组织整棵树默认全展开。 */
+/** 工作台右侧面板：对话 / 任务 / 组织三个 tab；组织整棵树默认全展开。 */
 import { useMemo, useState, type ReactNode } from 'react'
-import { api, type Organization, type RoleNode, type Task, type TaskState } from '../api'
+import {
+  api,
+  type ConversationSummary,
+  type Organization,
+  type RoleNode,
+  type Task,
+  type TaskState,
+} from '../api'
 import { useAsync } from './useAsync'
 import { ErrorNote, StatusDot } from './ui'
 import './sidepanel.css'
@@ -30,6 +37,7 @@ export default function SidePanel({
   onOpenTask,
   onOpenRole,
   onEnterRole,
+  onEnterRoleById,
 }: {
   projectId: string
   open: boolean
@@ -39,21 +47,31 @@ export default function SidePanel({
   onOpenTask: (task: Task) => void
   onOpenRole: (role: RoleNode) => void
   onEnterRole: (role: RoleNode) => void
+  /** 对话块点击跳转：传角色 id，由上游决定从任务还是组织进入。 */
+  onEnterRoleById: (roleId: string) => void
 }) {
-  const [tab, setTab] = useState<'tasks' | 'org'>('tasks')
+  const [tab, setTab] = useState<'conversations' | 'tasks' | 'org'>('conversations')
 
   if (!open) {
     return (
       <button className="panel-reveal" onClick={onToggle} aria-label="展开右侧面板">
-        任务 / 组织 ‹
+        对话 / 任务 / 组织 ‹
       </button>
     )
   }
 
   return (
-    <aside className="sidepanel" aria-label="任务与组织">
+    <aside className="sidepanel" aria-label="对话、任务与组织">
       <header className="sidepanel-head">
         <div className="panel-tabs" role="tablist">
+          <button
+            role="tab"
+            aria-selected={tab === 'conversations'}
+            className={tab === 'conversations' ? 'on' : ''}
+            onClick={() => setTab('conversations')}
+          >
+            对话
+          </button>
           <button
             role="tab"
             aria-selected={tab === 'tasks'}
@@ -75,7 +93,12 @@ export default function SidePanel({
           ›
         </button>
       </header>
-      {tab === 'tasks' ? (
+      {tab === 'conversations' ? (
+        <ConversationsPanel
+          projectId={projectId}
+          onEnterRoleById={onEnterRoleById}
+        />
+      ) : tab === 'tasks' ? (
         <TasksPanel
           projectId={projectId}
           roleFilter={roleFilter}
@@ -90,6 +113,68 @@ export default function SidePanel({
         />
       )}
     </aside>
+  )
+}
+
+/** 对话面板：每个角色一个对话块，显示最近往来，点击进入完整对话页。 */
+function ConversationsPanel({
+  projectId,
+  onEnterRoleById,
+}: {
+  projectId: string
+  onEnterRoleById: (roleId: string) => void
+}) {
+  const conversations = useAsync<{ conversations: ConversationSummary[] }>(
+    () => api.listConversations(projectId),
+    [projectId],
+  )
+  const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
+
+  const titleById = useMemo(
+    () => new Map((org.data?.roles ?? []).map((role) => [role.id, role.title])),
+    [org.data],
+  )
+
+  const roleThreads = (conversations.data?.conversations ?? []).filter(
+    (item) => item.session_type.startsWith('role:'),
+  )
+
+  return (
+    <div className="panel-content">
+      <p className="conv-hint">每个角色一个对话块 · 显示最近往来，点击进入完整对话页。群聊会话（总指挥主持）后续加入。</p>
+      <ErrorNote error={conversations.error} />
+      <div className="panel-scroll">
+        {conversations.loading && !conversations.data ? <p className="empty">载入中…</p> : null}
+        {!conversations.loading && !roleThreads.length ? (
+          <p className="empty">还没有和任何角色单独聊过。从「组织」页点角色即可开始。</p>
+        ) : null}
+        {roleThreads.map((item) => {
+          const roleId = item.session_type.slice('role:'.length)
+          const title = titleById.get(roleId) ?? roleId
+          return (
+            <button
+              key={item.session_type}
+              className="convblock"
+              onClick={() => onEnterRoleById(roleId)}
+              aria-label={`进入${title}对话`}
+            >
+              <span className="top">
+                <b>{title}</b>
+                <span className="rid mono">{roleId}</span>
+              </span>
+              <span className="prev">
+                <em>{item.last_kind === 'user' ? '我：' : `${title}：`}</em>
+                {item.last_content}
+              </span>
+              <span className="foot">
+                <span className="mono">{item.last_at.slice(0, 16).replace('T', ' ')}</span>
+                <span className="go">进入对话 ›</span>
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 

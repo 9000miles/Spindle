@@ -32,6 +32,20 @@
 .run-state { font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; color: var(--faint); }
 .run-state.running { color: var(--ok); }
 
+/* 编排提示条：告诉用户消息先过总指挥，谁回复由它决定。 */
+.orch-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px var(--pad-page);
+  background: var(--ink3);
+  border-bottom: 1px solid var(--line);
+  font: 11px var(--mono);
+  color: var(--dim);
+}
+.orch-bar .gate { color: var(--warn); }
+
 .chat-body { flex: 1; display: flex; min-height: 0; }
 .chat-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 

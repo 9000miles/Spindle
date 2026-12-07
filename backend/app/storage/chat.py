@@ -148,6 +148,27 @@ class ChatStore:
             if message.kind in (KIND_USER, KIND_ASSISTANT)
         ]
 
+    def summaries(self, project_id: str) -> list[dict[str, Any]]:
+        """每个会话取最近一条往来，供总指挥页对话块总览；空会话不占位置。"""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """SELECT s.type AS session_type, m.kind AS last_kind,
+                          m.content AS last_content, m.created_at AS last_at,
+                          s.last_active_at
+                   FROM sessions s
+                   JOIN messages m ON m.id = (
+                       SELECT id FROM messages WHERE session_id = s.id
+                       ORDER BY id DESC LIMIT 1
+                   )
+                   WHERE s.project_id = ?
+                   ORDER BY s.last_active_at DESC""",
+                (project_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [dict(row) for row in rows]
+
 
 def _row_to_session(row: sqlite3.Row) -> Session:
     return Session(

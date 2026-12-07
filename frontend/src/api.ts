@@ -148,6 +148,15 @@ export interface ChatRun {
   status: string
 }
 
+/** 对话块：每个会话最近一条往来，供总指挥页一屏总览。 */
+export interface ConversationSummary {
+  session_type: string
+  last_kind: MessageKind
+  last_content: string
+  last_at: string
+  last_active_at: string
+}
+
 export interface ChatEvent {
   id: number
   type: string
@@ -285,6 +294,11 @@ export const api = {
   getRun: (projectId: string, sessionType?: string) =>
     request<{ run: ChatRun | null }>(
       `/api/projects/${projectId}/chat${sessionType ? `?session_type=${encodeURIComponent(sessionType)}` : ''}`,
+    ),
+
+  listConversations: (projectId: string) =>
+    request<{ conversations: ConversationSummary[] }>(
+      `/api/projects/${projectId}/conversations`,
     ),
 
   sendMessage: (projectId: string, content: string, sessionType?: string) =>

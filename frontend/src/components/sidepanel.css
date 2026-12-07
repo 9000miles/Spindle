@@ -1,4 +1,4 @@
-/* 工作台右侧面板：任务 / 组织两个 tab，内容与消息流同屏。 */
+/* 工作台右侧面板：对话 / 任务 / 组织三个 tab，内容与消息流同屏。 */
 .sidepanel {
   flex: 0 0 392px;
   display: flex;
@@ -87,6 +87,54 @@
   cursor: pointer;
   text-decoration: underline;
 }
+
+/* 对话块：每角色一条，显示最近往来，点击进入完整对话页。 */
+.conv-hint {
+  margin: 0;
+  padding: 2px 2px 6px;
+  font: 11px var(--mono);
+  color: var(--faint);
+  line-height: 1.6;
+  border-bottom: 1px solid var(--line2);
+}
+.convblock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 11px 13px;
+  background: var(--ink3);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--line);
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.convblock:hover { border-color: var(--accent-deep); background: var(--ink4); }
+.convblock .top { display: flex; align-items: center; gap: 8px; }
+.convblock .top b { font-weight: 400; font-size: 14px; }
+.convblock .rid { font-size: 10px; color: var(--faint); }
+.convblock .prev {
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.convblock .prev em { font-style: normal; color: var(--faint); }
+.convblock .foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 7px;
+  border-top: 1px solid var(--line2);
+  font: 11px var(--mono);
+  color: var(--faint);
+}
+.convblock:hover .foot .go { color: var(--accent-hi); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chips button {

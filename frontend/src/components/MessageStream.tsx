@@ -1,4 +1,5 @@
 /** 消息流：靠位置区分角色（不写「我/总指挥」），思考与工具默认折叠，右侧标记轨定位我的消息。 */
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -22,8 +23,11 @@ export function MessageStream({
   bottom: React.RefObject<HTMLDivElement | null>
 }) {
   const mine = messages
-    .map((message, index) => (message.kind === 'user' ? { id: message.id, index } : null))
-    .filter((item): item is { id: string; index: number } => item !== null)
+    .map((message, index) => (message.kind === 'user' ? { id: message.id, index, content: message.content } : null))
+    .filter((item): item is { id: string; index: number; content: string } => item !== null)
+  // 未点过时默认最后一条实心，点击后切到点击的那条。
+  const [active, setActive] = useState<string | null>(null)
+  const current = active ?? mine[mine.length - 1]?.id ?? null
 
   return (
     <div className="workbench">
@@ -52,15 +56,17 @@ export function MessageStream({
         {mine.map((item) => (
           <button
             key={item.id}
-            className="markrail-dot"
-            title="跳到我的这条消息"
+            className={current === item.id ? 'mark active' : 'mark'}
             aria-label="跳到我的消息"
-            onClick={() =>
+            onClick={() => {
+              setActive(item.id)
               document
                 .getElementById(`msg-${item.id}`)
                 ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-            }
-          />
+            }}
+          >
+            <span className="peek">{item.content.slice(0, 120)}</span>
+          </button>
         ))}
       </nav>
     </div>
