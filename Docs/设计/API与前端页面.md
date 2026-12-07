@@ -12,7 +12,7 @@
 | POST | `/api/projects` | 新建托管项目，只登记，不预写框架 |
 | POST | `/api/projects/attach` | 接入现有目录 |
 | POST | `/api/projects/{id}/relocate` | 重新定位不可用项目 |
-| GET | `/api/fs/directories` | 浏览本机目录，仅限 127.0.0.1；返回目录名、是否含 `.spindle` 及角色数、是否为空、条目数 |
+| GET | `/api/fs/directories` | 浏览本机目录，仅限 127.0.0.1；返回目录名、是否含 `.spindle` 及角色数、是否为空、条目数、是否已登记（`registered`）；超过 500 项时带 `truncated` |
 | GET | `/api/projects/{id}/commander` | 获取或创建唯一总指挥会话 |
 | GET | `/api/projects/{id}/framework` | 角色框架状态：missing / valid / invalid |
 | GET | `/api/projects/{id}/organization` | 组织树，框架未创建时为空 |

@@ -1,0 +1,79 @@
+.org {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.node-card {
+  display: block;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent-deep);
+  background: var(--ink2);
+  padding: 10px 12px;
+  transition: border-color 120ms, background 120ms;
+}
+.node-card:hover {
+  background: var(--ink3);
+  border-left-color: var(--accent);
+}
+.node-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.node-title {
+  font-size: 14.5px;
+}
+.node-id {
+  font-size: 10.5px;
+  color: var(--faint);
+}
+.node-mission {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+  max-width: 70ch;
+}
+.node-tags {
+  display: flex;
+  gap: 12px;
+  margin-top: 6px;
+}
+.node-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: 1px solid var(--line);
+  margin-left: 8px;
+  padding-left: 10px;
+  margin-top: 2px;
+}
+
+.errors {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: #d7a89f;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.org-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 18px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.blank {
+  border: 1px dashed var(--line);
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--dim);
+}
+.blank p {
+  margin: 0 0 6px;
+}

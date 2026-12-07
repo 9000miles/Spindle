@@ -1,0 +1,50 @@
+.prop-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 0 0 12px;
+}
+
+.diff {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--dim);
+  max-height: 62vh;
+  overflow: auto;
+}
+
+.files {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.files summary {
+  cursor: pointer;
+  list-style: none;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+}
+.files summary::-webkit-details-marker {
+  display: none;
+}
+.files summary:hover {
+  color: var(--dim);
+}
+.file {
+  margin-top: 12px;
+}
+.file pre {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-left: 1px solid var(--line);
+  padding-left: 10px;
+}

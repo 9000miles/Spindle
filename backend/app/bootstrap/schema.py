@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -36,7 +36,11 @@ class FrameworkError(ValueError):
 
 @dataclass(frozen=True)
 class Role:
-    """一个角色的校验后视图。definition 保留原始 YAML，供运行态取用。"""
+    """一个角色的校验后视图。
+
+    title/reports_to 来自 organization.yaml；definition 是 role.yaml 的原文，
+    供运行态与角色详情取用——两处内容分属不同文件，不能混用。
+    """
 
     id: str
     title: str
@@ -82,13 +86,16 @@ def load_framework(project_dir: Path) -> Framework:
 
     _validate_project(project, errors)
     roles = _validate_organization(organization, errors)
-    _validate_role_files(spindle_dir, roles, errors)
+    definitions = _validate_role_files(spindle_dir, roles, errors)
 
     if errors:
         raise FrameworkError(errors)
     root = str(organization["root"])
-    return Framework(project=project, root=root, roles=tuple(roles))
-
+    # role.yaml 才是角色定义的真相源；organization.yaml 只管汇报关系
+    resolved = tuple(
+        replace(role, definition=definitions.get(role.id, role.definition)) for role in roles
+    )
+    return Framework(project=project, root=root, roles=resolved)
 
 def _read_yaml(path: Path, errors: list[str], *, required: bool) -> dict[str, Any] | None:
     """读 YAML；文件缺失时按 required 记录错误或直接返回 None。"""
@@ -178,10 +185,16 @@ def _find_cycles(roles: list[Role]) -> list[str]:
     return problems
 
 
-def _validate_role_files(spindle_dir: Path, roles: list[Role], errors: list[str]) -> None:
-    """每个角色必须有 role.yaml，且三处 id 一致、写边界合法。"""
+def _validate_role_files(
+    spindle_dir: Path, roles: list[Role], errors: list[str]
+) -> dict[str, dict[str, Any]]:
+    """每个角色必须有 role.yaml，且三处 id 一致、写边界合法。
+
+    返回 角色 id → role.yaml 原文，供调用方替换掉 organization.yaml 里的占位定义。
+    """
     roles_dir = spindle_dir / ROLES_DIR
     listed = {role.id for role in roles}
+    definitions: dict[str, dict[str, Any]] = {}
 
     if roles_dir.is_dir():
         for child in sorted(roles_dir.iterdir()):
@@ -193,6 +206,7 @@ def _validate_role_files(spindle_dir: Path, roles: list[Role], errors: list[str]
         definition = _read_yaml(path, errors, required=True)
         if definition is None:
             continue
+        definitions[role.id] = definition
         declared = definition.get("id")
         if declared != role.id:
             errors.append(
@@ -204,6 +218,7 @@ def _validate_role_files(spindle_dir: Path, roles: list[Role], errors: list[str]
                     f"roles/{role.id}/role.yaml 不应包含 {key}，组织关系只在 organization.yaml"
                 )
         errors.extend(_validate_boundaries(role.id, definition.get("boundaries")))
+    return definitions
 
 
 def _validate_boundaries(role_id: str, boundaries: Any) -> list[str]:

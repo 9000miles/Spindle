@@ -1,0 +1,93 @@
+.cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  background: var(--ink2);
+  padding: 14px 16px 12px;
+  height: 100%;
+  transition: border-color 120ms, background 120ms;
+}
+.card:hover {
+  border-color: var(--accent-deep);
+  background: var(--ink3);
+}
+.card-blocked {
+  opacity: 0.65;
+}
+.card-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.card-top h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: 0.01em;
+}
+.card-path {
+  margin: 0;
+  font-size: 11px;
+  color: var(--faint);
+  word-break: break-all;
+}
+.card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line2);
+}
+
+.blank {
+  border: 1px dashed var(--line);
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--dim);
+}
+.blank p {
+  margin: 0 0 6px;
+}
+.blank .empty {
+  font-size: 12px;
+}
+
+.page-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 22px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--faint);
+}
+.linklike {
+  background: none;
+  border: none;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  min-height: 24px;
+  min-width: 24px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.linklike:hover {
+  color: var(--accent-hi);
+}

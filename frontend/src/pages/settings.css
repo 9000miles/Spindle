@@ -1,0 +1,71 @@
+.note-ok {
+  border-left-color: var(--ok);
+  color: #a9c8b4;
+}
+
+.kv {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 7px 12px;
+  align-items: baseline;
+}
+.kv dd {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dim);
+  word-break: break-all;
+}
+
+.panel + .panel {
+  margin-top: 12px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.table th {
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--faint);
+  font-weight: 400;
+  padding: 8px var(--pad-panel);
+  border-bottom: 1px solid var(--line);
+}
+.table td {
+  padding: 8px var(--pad-panel);
+  border-bottom: 1px solid var(--line2);
+  vertical-align: top;
+}
+.table tr:last-child td {
+  border-bottom: none;
+}
+.table .dim {
+  color: var(--faint);
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--dim);
+  max-width: 76ch;
+}
+.hint:last-child {
+  margin-bottom: 0;
+}
+.hint code {
+  background: var(--ink3);
+  padding: 1px 4px;
+  font-size: 11px;
+}
+.disabled-hint {
+  color: var(--faint);
+  opacity: 0.7;
+}

@@ -1,0 +1,190 @@
+/** 后端接口的类型与调用；所有请求走 /api，开发时由 vite 代理到本机后端。 */
+
+export type FrameworkStatus = 'missing' | 'valid' | 'invalid'
+
+export interface Project {
+  id: string
+  name: string
+  path: string
+  managed: boolean
+  available: boolean
+  framework: FrameworkStatus
+}
+
+export interface ProposalSummary {
+  id: string
+  project_id: string
+  type: string
+  reason: string
+  status: 'pending' | 'approved' | 'rejected' | 'applied' | 'failed'
+  diff: string
+  created_by: string
+  created_at: string
+  edited_at: string | null
+  decided_by: string | null
+  decided_at: string | null
+  error: string | null
+  file_paths: string[]
+}
+
+export interface ProposalDetail extends ProposalSummary {
+  files: { path: string; content: string }[]
+}
+
+export interface RoleNode {
+  id: string
+  title: string
+  reports_to: string | null
+  subordinates: string[]
+  type: string | null
+  mission: string | null
+  boundaries: { read?: string[]; write?: string[] }
+}
+
+export interface Organization {
+  status: FrameworkStatus
+  errors: string[]
+  root: string | null
+  roles: RoleNode[]
+}
+
+export interface RoleDetail {
+  status: 'valid' | 'invalid' | 'missing'
+  errors: string[]
+  id?: string
+  title?: string
+  reports_to?: string | null
+  subordinates?: string[]
+  definition?: Record<string, unknown>
+  memory?: string
+}
+
+export interface DirEntry {
+  name: string
+  path: string
+  has_framework: boolean
+  role_count: number
+  empty: boolean
+  entries: number
+  registered: boolean
+}
+
+export interface DirListing {
+  path: string
+  parent: string | null
+  entries: DirEntry[]
+  truncated?: boolean
+  error?: string
+}
+
+export interface ProviderView {
+  name: string
+  base_url: string
+  models: string[]
+  has_key: boolean
+}
+
+export interface ModelSettings {
+  default: { provider: string; model: string }
+  providers: ProviderView[]
+}
+
+export interface ModelTestResult {
+  ok: boolean
+  elapsed_ms?: number
+  reply?: string
+  error?: string
+  provider?: string
+  model?: string
+  has_key?: boolean
+}
+
+/** 后端返回的错误体：detail 一定是给人看的中文。 */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly errors?: string[],
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+  })
+  const text = await response.text()
+  const body = text ? JSON.parse(text) : null
+  if (!response.ok) {
+    throw new ApiError(
+      body?.detail ?? `请求失败（${response.status}）`,
+      response.status,
+      body?.code,
+      body?.errors,
+    )
+  }
+  return body as T
+}
+
+const json = (value: unknown): RequestInit => ({ body: JSON.stringify(value) })
+
+export const api = {
+  listProjects: () => request<{ projects: Project[] }>('/api/projects'),
+
+  createProject: (name: string, id?: string) =>
+    request<Project>('/api/projects', { method: 'POST', ...json({ name, id: id || null }) }),
+
+  attachProject: (path: string, name?: string) =>
+    request<Project>('/api/projects/attach', { method: 'POST', ...json({ path, name: name ?? null }) }),
+
+  getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+
+  relocateProject: (id: string, path: string) =>
+    request<Project>(`/api/projects/${id}/relocate`, { method: 'POST', ...json({ path }) }),
+
+  listDirectories: (path: string, registeredPaths: string[]) =>
+    request<DirListing>(
+      `/api/fs/directories?path=${encodeURIComponent(path)}&registered_paths=${encodeURIComponent(
+        registeredPaths.join(','),
+      )}`,
+    ),
+
+  getOrganization: (projectId: string) =>
+    request<Organization>(`/api/projects/${projectId}/organization`),
+
+  getRole: (projectId: string, roleId: string) =>
+    request<RoleDetail>(`/api/projects/${projectId}/roles/${roleId}`),
+
+  listProposals: (projectId: string, status?: string) =>
+    request<{ proposals: ProposalSummary[] }>(
+      `/api/projects/${projectId}/proposals${status ? `?status=${status}` : ''}`,
+    ),
+
+  getProposal: (id: string) => request<ProposalDetail>(`/api/proposals/${id}`),
+
+  approveProposal: (id: string) =>
+    request<ProposalDetail>(`/api/proposals/${id}/approve`, { method: 'POST', ...json({ decided_by: 'human' }) }),
+
+  rejectProposal: (id: string, reason?: string) =>
+    request<ProposalDetail>(`/api/proposals/${id}/reject`, {
+      method: 'POST',
+      ...json({ decided_by: 'human', reason: reason ?? null }),
+    }),
+
+  proposeFramework: (projectId: string) =>
+    request<{ text: string; proposal_id: string | null; steps: number }>(
+      `/api/projects/${projectId}/framework/propose`,
+      { method: 'POST' },
+    ),
+
+  getModels: () => request<ModelSettings>('/api/settings/models'),
+
+  testModel: () => request<ModelTestResult>('/api/settings/models/test', { method: 'POST' }),
+
+  testProjectModel: (projectId: string) =>
+    request<ModelTestResult>(`/api/projects/${projectId}/model/test`, { method: 'POST' }),
+}

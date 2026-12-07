@@ -1,0 +1,28 @@
+.inline-actions {
+  margin-top: 12px;
+  display: flex;
+  gap: 8px;
+}
+
+.row3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.disabled-set {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.disabled-set input {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 720px) {
+  .row3 {
+    grid-template-columns: 1fr;
+  }
+}

@@ -13,7 +13,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app import __version__
+from app.api import fs as fs_api
 from app.api import models as models_api
+from app.api import organization as organization_api
 from app.api import projects as projects_api
 from app.api import proposals as proposals_api
 from app.api.deps import get_projects, get_settings
@@ -83,6 +85,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(projects_api.router)
     app.include_router(proposals_api.router)
     app.include_router(models_api.router)
+    app.include_router(fs_api.router)
+    app.include_router(organization_api.router)
     return app
 
 
