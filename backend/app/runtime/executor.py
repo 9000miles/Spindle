@@ -16,7 +16,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool, tool
 
-from app.bootstrap.schema import Framework, load_framework
+from app.bootstrap.schema import Framework, FrameworkError, load_framework
 from app.domain.task import Task
 from app.models.config import ResolvedModel
 from app.runtime.agent import MAX_STEPS, EventSink, run
@@ -43,6 +43,15 @@ SYSTEM_PROMPT = """你是 {title}（角色 id：{role_id}），在项目「{proj
 动手前先读相关文件，确认理解正确再改。干完后必须调用 submit_result 提交：
 summary 写你做了什么、改动了哪些文件、还有哪些没做；artifacts 列出产物路径。
 不调用 submit_result 视为没提交，任务会一直停在运行中。
+{memory}"""
+
+# 角色独立对话的提示词：不带任务上下文与提交工具，只让角色以自己的身份聊天。
+DIALOG_PROMPT = """你是 {title}（角色 id：{role_id}），在项目「{project_name}」里与人对话。
+以这个角色的身份、口吻和职责回答问题；你不是总指挥，也不要替总指挥派活。
+对话中你只能读项目文件，不能写任何文件——要改框架或派任务，请说明应由总指挥处理。
+
+## 你的职责
+{mission}
 {memory}"""
 
 NO_BOUNDARY = "（未声明写边界，本任务只能读，不能写任何文件）"
@@ -139,6 +148,46 @@ def build_prompt(
     )
 
 
+def build_dialog_prompt(*, project_dir: Path, role_id: str) -> str:
+    """构建角色对话提示词；角色必须真实存在，否则抛错而不是退化为总指挥。"""
+    try:
+        framework = load_framework(project_dir)
+    except FrameworkError as exc:
+        raise FrameworkError(f"角色对话需要有效的项目框架：{exc}") from exc
+    role = framework.role(role_id)
+    if role is None:
+        raise FrameworkError(f"角色不存在：{role_id}")
+    mission = str(role.definition.get("mission") or "（角色定义未写 mission）").strip()
+    return DIALOG_PROMPT.format(
+        title=role.title,
+        role_id=role_id,
+        project_name=framework.project.get("name") or project_dir.name,
+        mission=mission,
+        memory=_memory_section(project_dir, role_id),
+    )
+
+
+def run_dialog(
+    model: ResolvedModel | BaseChatModel,
+    *,
+    project_dir: Path,
+    role_id: str,
+    messages: Sequence[BaseMessage],
+    on_event: EventSink | None = None,
+) -> str:
+    """跑一轮角色对话：只读人格，不挂任务工具。"""
+    from app.runtime.agent import run
+
+    result = run(
+        model,
+        project_dir=project_dir,
+        system_prompt=build_dialog_prompt(project_dir=project_dir, role_id=role_id),
+        messages=messages,
+        on_event=on_event,
+    )
+    return result.final_text
+
+
 def _memory_section(project_dir: Path, role_id: str) -> str:
     """有记忆才附上，避免每次运行都塞一段「你没有记忆」。"""
     path = project_dir / ".spindle" / "roles" / role_id / "MEMORY.md"
@@ -171,4 +220,12 @@ def make_submit_tool() -> BaseTool:  # pragma: no cover - 供测试断言工具�
     return submit_result
 
 
-__all__ = ["SUBMIT_TOOL", "SYSTEM_PROMPT", "TaskRun", "build_prompt", "run_task"]
+__all__ = [
+    "SUBMIT_TOOL",
+    "SYSTEM_PROMPT",
+    "TaskRun",
+    "build_dialog_prompt",
+    "build_prompt",
+    "run_dialog",
+    "run_task",
+]

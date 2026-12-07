@@ -269,3 +269,33 @@ def test_schema_lists_required_rules() -> None:
     schema = commander._schema()
     assert ".spindle/organization.yaml" in schema["files"]
     assert any("只有一个根角色" in rule for rule in schema["rules"])
+
+
+def test_role_dialog_uses_role_identity(tmp_path: Path) -> None:
+    """角色对话提示词必须是角色自己的身份，不能退化成总指挥口吻。"""
+    from app.runtime.executor import build_dialog_prompt
+    from test_bootstrap import (  # type: ignore[import-not-found]
+        COMMANDER_ROLE,
+        ORGANIZATION_YAML,
+        PROJECT_YAML,
+        WRITER_ROLE,
+    )
+
+    spindle = tmp_path / ".spindle"
+    (spindle / "roles" / "commander").mkdir(parents=True)
+    (spindle / "roles" / "writer").mkdir(parents=True)
+    (spindle / "project.yaml").write_text(PROJECT_YAML, encoding="utf-8")
+    (spindle / "organization.yaml").write_text(ORGANIZATION_YAML, encoding="utf-8")
+    (spindle / "roles" / "commander" / "role.yaml").write_text(COMMANDER_ROLE, encoding="utf-8")
+    (spindle / "roles" / "writer" / "role.yaml").write_text(WRITER_ROLE, encoding="utf-8")
+
+    prompt = build_dialog_prompt(project_dir=tmp_path, role_id="writer")
+    assert "文档工程师" in prompt
+    assert "writer" in prompt
+    assert "不是总指挥" in prompt
+    assert "按任务" in prompt or "文档" in prompt  # mission 来自角色定义
+
+    from app.bootstrap.schema import FrameworkError
+
+    with pytest.raises(FrameworkError):
+        build_dialog_prompt(project_dir=tmp_path, role_id="不存在")

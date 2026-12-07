@@ -1,0 +1,183 @@
+/* 工作台右侧面板：任务 / 组织两个 tab，内容与消息流同屏。 */
+.sidepanel {
+  flex: 0 0 392px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--ink2);
+}
+.panel-reveal {
+  flex: 0 0 auto;
+  width: 30px;
+  border: none;
+  border-left: 1px solid var(--line);
+  background: var(--ink2);
+  color: var(--faint);
+  font: 11px var(--mono);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  writing-mode: vertical-rl;
+}
+.panel-reveal:hover { color: var(--text); background: var(--ink3); }
+
+.sidepanel-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.panel-tabs { display: flex; flex: 1; }
+.panel-tabs button {
+  flex: 1;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 11px 0;
+  font: 12px var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--faint);
+  cursor: pointer;
+}
+.panel-tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.panel-tabs button:hover { color: var(--text); }
+.panel-hide {
+  background: none;
+  border: none;
+  color: var(--faint);
+  padding: 8px 12px;
+  font-size: 16px;
+  cursor: pointer;
+}
+.panel-hide:hover { color: var(--text); }
+
+.panel-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px;
+  gap: 9px;
+}
+.panel-search {
+  background: var(--ink);
+  border: 1px solid var(--line);
+  padding: 7px 10px;
+  font-size: 13px;
+  color: var(--text);
+}
+.panel-search::placeholder { color: var(--faint); }
+
+.role-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--ink3);
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.role-note button {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chips button {
+  background: var(--ink3);
+  border: 1px solid var(--line);
+  padding: 3px 9px;
+  font-size: 11px;
+  color: var(--dim);
+  cursor: pointer;
+  min-height: 24px;
+}
+.chips button.on { background: var(--ink4); color: var(--text); border-color: var(--accent-deep); }
+
+.panel-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+
+.task-group { margin-bottom: 10px; }
+.task-group summary {
+  cursor: pointer;
+  padding: 6px 2px;
+  font-size: 12px;
+  color: var(--dim);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line2);
+}
+.task-group summary::-webkit-details-marker { display: none; }
+.task-group summary::before { content: '▾'; font-size: 9px; color: var(--faint); }
+.task-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--line2);
+  padding: 9px 8px 9px 14px;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+.task-item:hover { background: var(--ink3); }
+.task-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.task-meta { font-size: 10.5px; color: var(--faint); }
+
+.org-crumb { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.org-crumb button {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--faint);
+  cursor: pointer;
+  font-size: 12px;
+}
+.org-crumb button.on { color: var(--text); }
+.org-crumb button:hover { color: var(--text); }
+.org-crumb span { color: var(--faint); }
+
+.org-node {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line2);
+}
+.org-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: none;
+  border: none;
+  padding: 10px 8px;
+  text-align: left;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.org-main:hover { background: var(--ink3); }
+.org-detail {
+  flex: 0 0 auto;
+  background: none;
+  border: none;
+  border-left: 1px solid var(--line2);
+  padding: 0 10px;
+  color: var(--faint);
+  font-size: 11px;
+  cursor: pointer;
+}
+.org-detail:hover { color: var(--text); background: var(--ink3); }
+
+@media (max-width: 1000px) {
+  .sidepanel { flex-basis: 320px; }
+}

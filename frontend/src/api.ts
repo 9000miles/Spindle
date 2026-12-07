@@ -117,6 +117,8 @@ export interface Task {
   reviewer_role_id: string | null
   dispatch_mode: DispatchMode
   acceptance_criteria: string
+  /** 总指挥派单时留下的完整原文，任务详情展示给人看。 */
+  dispatch_text: string
   summary: string
   artifact_paths: string[]
   created_at: string
@@ -275,15 +277,19 @@ export const api = {
       { method: 'POST' },
     ),
 
-  getMessages: (projectId: string) =>
-    request<ChatHistory>(`/api/projects/${projectId}/messages`),
+  getMessages: (projectId: string, sessionType?: string) =>
+    request<ChatHistory>(
+      `/api/projects/${projectId}/messages${sessionType ? `?session_type=${encodeURIComponent(sessionType)}` : ''}`,
+    ),
 
-  getRun: (projectId: string) =>
-    request<{ run: ChatRun | null }>(`/api/projects/${projectId}/chat`),
+  getRun: (projectId: string, sessionType?: string) =>
+    request<{ run: ChatRun | null }>(
+      `/api/projects/${projectId}/chat${sessionType ? `?session_type=${encodeURIComponent(sessionType)}` : ''}`,
+    ),
 
-  sendMessage: (projectId: string, content: string) =>
+  sendMessage: (projectId: string, content: string, sessionType?: string) =>
     request<{ run: ChatRun; message: { id: string; kind: MessageKind; content: string } }>(
-      `/api/projects/${projectId}/chat`,
+      `/api/projects/${projectId}/chat${sessionType ? `?session_type=${encodeURIComponent(sessionType)}` : ''}`,
       { method: 'POST', ...json({ content }) },
     ),
 

@@ -1,0 +1,109 @@
+/** 消息流：靠位置区分角色（不写「我/总指挥」），思考与工具默认折叠，右侧标记轨定位我的消息。 */
+import { Link } from 'react-router-dom'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import type { ChatMessage } from '../api'
+import type { Live, ToolStep } from './ChatSession'
+import './stream.css'
+
+export function MessageStream({
+  messages,
+  live,
+  running,
+  loading,
+  blank,
+  bottom,
+}: {
+  messages: ChatMessage[]
+  live: Live
+  running: boolean
+  loading: boolean
+  blank: React.ReactNode
+  bottom: React.RefObject<HTMLDivElement | null>
+}) {
+  const mine = messages
+    .map((message, index) => (message.kind === 'user' ? { id: message.id, index } : null))
+    .filter((item): item is { id: string; index: number } => item !== null)
+
+  return (
+    <div className="workbench">
+      <div className="stream" role="log" aria-label="对话记录">
+        {loading ? <p className="empty">载入中…</p> : null}
+        {!loading && !messages.length && !live.text && !live.tools.length ? blank : null}
+
+        {messages.map((message) => (
+          <MessageRow key={message.id} message={message} />
+        ))}
+
+        {live.tools.length || live.text ? (
+          <div className="msg msg-assistant">
+            {live.tools.map((tool, index) => (
+              <ToolBlock key={`${tool.name}-${index}`} step={tool} />
+            ))}
+            {live.text ? <div className="md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{live.text}</ReactMarkdown></div> : null}
+            {running && !live.text ? <p className="msg-text typing">正在想…</p> : null}
+          </div>
+        ) : null}
+
+        <div ref={bottom} />
+      </div>
+
+      <nav className="markrail" aria-label="我的消息定位">
+        {mine.map((item) => (
+          <button
+            key={item.id}
+            className="markrail-dot"
+            title="跳到我的这条消息"
+            aria-label="跳到我的消息"
+            onClick={() =>
+              document
+                .getElementById(`msg-${item.id}`)
+                ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            }
+          />
+        ))}
+      </nav>
+    </div>
+  )
+}
+
+function MessageRow({ message }: { message: ChatMessage }) {
+  if (message.kind === 'system') {
+    return <p className="msg-system">{message.content}</p>
+  }
+  if (message.kind === 'user') {
+    return (
+      <div className="msg msg-user" id={`msg-${message.id}`}>
+        <div className="msg-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div>
+      </div>
+    )
+  }
+  const failed = message.payload?.error
+  return (
+    <div className={failed ? 'msg msg-assistant failed' : 'msg msg-assistant'}>
+      <div className="msg-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div>
+      {message.payload?.proposal_id ? (
+        <p className="msg-proposal">
+          <span className="label">提案</span>
+          <Link className="mono" to={`proposals/${message.payload.proposal_id}`}>
+            {message.payload.proposal_id} · 查看变更 →
+          </Link>
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function ToolBlock({ step }: { step: ToolStep }) {
+  const args = Object.keys(step.arguments).length ? JSON.stringify(step.arguments, null, 2) : ''
+  return (
+    <details className="tool">
+      <summary>
+        <span className="tool-name mono">{step.name}</span>
+        <span className="label">{step.result === undefined ? '调用中…' : '已完成'}</span>
+      </summary>
+      {args ? <pre className="tool-body mono">{args}</pre> : null}
+      {step.result ? <pre className="tool-body mono">{step.result}</pre> : null}
+    </details>
+  )
+}

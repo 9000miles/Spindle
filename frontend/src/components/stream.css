@@ -1,0 +1,177 @@
+/* 消息流：总指挥靠左带竖线、我靠右；右侧窄轨是「我的消息」定位点。 */
+.workbench {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.stream {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 22px var(--pad-page) 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.chat-blank {
+  margin: auto;
+  max-width: 440px;
+  text-align: center;
+  color: var(--dim);
+}
+.chat-blank p { margin: 0 0 8px; }
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 720px;
+}
+.msg-assistant {
+  align-self: flex-start;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+.msg-assistant.failed { border-left-color: var(--bad); }
+.msg-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.msg-user .msg-text {
+  background: var(--ink3);
+  border: 1px solid var(--line);
+  padding: 9px 13px;
+}
+.msg-user .md > :first-child { margin-top: 0; }
+.msg-user .md > :last-child { margin-bottom: 0; }
+
+.msg-text { margin: 0; word-break: break-word; }
+.typing { color: var(--faint); font-style: italic; }
+
+.msg-system {
+  margin: 0;
+  align-self: center;
+  font-size: 11px;
+  font-style: italic;
+  color: var(--faint);
+  border-top: 1px solid var(--line2);
+  padding-top: 6px;
+  width: 100%;
+  text-align: center;
+}
+
+.msg-proposal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--dim);
+}
+.msg-proposal a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
+.msg-proposal a:hover { color: var(--accent-hi); }
+
+/* Markdown：像 dsh 一样完整可用，但配色仍遵守灰黑克制风格。 */
+.md { font-size: 15px; line-height: 1.7; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md h1, .md h2, .md h3 { font-weight: 500; margin: 20px 0 8px; line-height: 1.3; }
+.md h1 { font-size: 20px; }
+.md h2 { font-size: 18px; }
+.md h3 { font-size: 16px; }
+.md p { margin: 8px 0; }
+.md ul, .md ol { margin: 8px 0; padding-left: 22px; }
+.md li { margin: 3px 0; }
+.md a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.md a:hover { color: var(--accent-hi); }
+.md code {
+  font-family: var(--mono);
+  font-size: 13px;
+  background: var(--ink4);
+  border: 1px solid var(--line);
+  padding: 1px 5px;
+}
+.md pre {
+  margin: 12px 0;
+  background: var(--ink2);
+  border: 1px solid var(--line);
+  padding: 12px 14px;
+  overflow-x: auto;
+}
+.md pre code { background: none; border: none; padding: 0; font-size: 12.5px; }
+.md blockquote {
+  margin: 10px 0;
+  padding: 2px 12px;
+  border-left: 2px solid var(--accent-deep);
+  color: var(--dim);
+}
+.md table { border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+.md th, .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+.md th { background: var(--ink3); font-weight: 500; }
+.md hr { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
+.md img { max-width: 100%; }
+
+/* 思考与工具调用：默认折叠，展开仍能读到完整内容。 */
+.tool {
+  border: 1px dashed var(--line);
+  background: var(--ink2);
+  font-size: 12px;
+}
+.tool summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  padding: 4px 10px;
+  cursor: pointer;
+  color: var(--dim);
+  list-style: none;
+}
+.tool summary::-webkit-details-marker { display: none; }
+.tool summary::before { content: '▸'; color: var(--faint); font-size: 9px; }
+.tool[open] summary::before { content: '▾'; }
+.tool-name { color: var(--accent); }
+.tool-body {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px dashed var(--line);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow: auto;
+}
+
+/* 我的消息定位轨：每个点对应一条我发出的消息。 */
+.markrail {
+  flex: 0 0 28px;
+  border-left: 1px solid var(--line2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 0;
+  overflow-y: auto;
+}
+.markrail-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 1px solid var(--accent-deep);
+  background: var(--ink2);
+  cursor: pointer;
+  transform: rotate(45deg);
+}
+.markrail-dot:hover { background: var(--accent); border-color: var(--accent); }

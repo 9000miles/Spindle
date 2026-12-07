@@ -18,6 +18,7 @@ from app.core.clock import now_iso
 from app.domain.chat import (
     KIND_ASSISTANT,
     KIND_USER,
+    ROLE_SESSION_PREFIX,
     SESSION_COMMANDER,
     ChatError,
     Message,
@@ -25,7 +26,7 @@ from app.domain.chat import (
 )
 from app.models import config as model_config
 from app.orchestrator.proposals import ProposalService
-from app.runtime import commander
+from app.runtime import commander, executor
 from app.storage.chat import ChatStore
 
 
@@ -92,21 +93,44 @@ class ChatService:
             history = self._store.history_for_llm(session_id)
             messages = _to_langchain(history, fallback=user_message)
 
-            turn = commander.run_turn(
-                resolved,
-                project_dir=self._project_dir,
-                messages=messages,
-                propose=self._propose,
-                tasks=self._tasks,
-                on_event=lambda event: self._forward(run_id, event),
-            )
-            text = turn.final_text or "（这一轮没有输出）"
+            on_event = lambda event: self._forward(run_id, event)
+            proposal_id: str | None = None
+            if self._session_type.startswith(ROLE_SESSION_PREFIX):
+                # 角色会话用角色自己的提示词，不能顶着总指挥人格回答。
+                role_id = self._session_type[len(ROLE_SESSION_PREFIX) :]
+                from app.bootstrap.schema import load_framework
+
+                role = load_framework(self._project_dir).role(role_id)
+                resolved = model_config.resolve(
+                    self._home,
+                    project_model=model_config.read_project_model_field(self._project_dir),
+                    role_model=(role.definition.get("model") if role else None) or "inherit",
+                )
+                text = executor.run_dialog(
+                    resolved,
+                    project_dir=self._project_dir,
+                    role_id=role_id,
+                    messages=messages,
+                    on_event=on_event,
+                )
+            else:
+                turn = commander.run_turn(
+                    resolved,
+                    project_dir=self._project_dir,
+                    messages=messages,
+                    propose=self._propose,
+                    tasks=self._tasks,
+                    on_event=on_event,
+                )
+                proposal_id = turn.proposal_id
+                text = turn.final_text
+            text = text or "（这一轮没有输出）"
             assistant = self._store.add_message(
                 session_id=session_id,
                 kind=KIND_ASSISTANT,
                 content=text,
                 run_id=run_id,
-                payload={"proposal_id": turn.proposal_id} if turn.proposal_id else None,
+                payload={"proposal_id": proposal_id} if proposal_id else None,
             )
             self._publish(
                 "chat.finished",
@@ -114,7 +138,7 @@ class ChatService:
                 {
                     "message_id": str(assistant.id),
                     "text": text,
-                    "proposal_id": turn.proposal_id,
+                    "proposal_id": proposal_id,
                     "framework_status": check_framework(self._project_dir)[0],
                 },
             )

@@ -1,0 +1,178 @@
+/** 一条对话会话的状态：历史、SSE 增量、发送。总指挥与角色共用，仅 sessionType 不同。 */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, type ChatEvent, type ChatMessage } from '../api'
+
+export interface ToolStep {
+  name: string
+  arguments: Record<string, unknown>
+  result?: string
+}
+export interface Live {
+  text: string
+  tools: ToolStep[]
+}
+const EMPTY: Live = { text: '', tools: [] }
+
+/** 结果事件回落到最后一个同名未完成的工具调用上。 */
+function applyTool(current: Live, payload: Record<string, any>): Live {
+  const name = String(payload.tool ?? '工具')
+  if (payload.arguments !== undefined) {
+    return { ...current, tools: [...current.tools, { name, arguments: payload.arguments ?? {} }] }
+  }
+  const tools = [...current.tools]
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    if (tools[i].name === name && tools[i].result === undefined) {
+      tools[i] = { ...tools[i], result: String(payload.result ?? '') }
+      break
+    }
+  }
+  return { ...current, tools }
+}
+
+export function useChatSession(projectId: string, sessionType: string) {
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [live, setLive] = useState<Live>(EMPTY)
+  const [running, setRunning] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const [model, setModel] = useState<string | null>(null)
+
+  const cursor = useRef(0)
+  // 事件流是项目级的，靠 run_id 把别的会话（总指挥/各角色）的事件挡在外面
+  const runIds = useRef<Set<string>>(new Set())
+  const bottom = useRef<HTMLDivElement | null>(null)
+
+  const append = useCallback((message: ChatMessage) => {
+    setMessages((current) =>
+      current.some((item) => item.id === message.id) ? current : [...current, message],
+    )
+  }, [])
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setReady(false)
+    runIds.current.clear()
+    try {
+      const [history, run] = await Promise.all([
+        api.getMessages(projectId, sessionType),
+        api.getRun(projectId, sessionType),
+      ])
+      setMessages(history.messages)
+      history.messages.forEach((message) => {
+        if (message.run_id) runIds.current.add(message.run_id)
+      })
+      cursor.current = history.cursor
+      setRunning(Boolean(run.run))
+      if (run.run) runIds.current.add(run.run.id)
+    } catch (cause) {
+      setError(cause)
+    } finally {
+      setLoading(false)
+      setReady(true)
+    }
+  }, [projectId, sessionType])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    api
+      .getProjectModel(projectId)
+      .then((value) =>
+        setModel(value.configured === false ? null : `${value.provider} / ${value.model}`),
+      )
+      .catch(() => setModel(null))
+  }, [projectId])
+
+  useEffect(() => {
+    if (!ready) return
+    const source = new EventSource(api.streamUrl(projectId, cursor.current))
+
+    source.onmessage = (event) => {
+      const data = JSON.parse(event.data) as ChatEvent
+      cursor.current = data.id
+      if (data.run_id && !runIds.current.has(data.run_id)) return
+      handle(data)
+    }
+
+    function handle(event: ChatEvent) {
+      const payload = event.payload
+      if (event.type === 'chat.started') {
+        setRunning(true)
+        setLive(EMPTY)
+      } else if (event.type === 'chat.delta') {
+        setLive((current) => ({ ...current, text: current.text + (payload.text ?? '') }))
+      } else if (event.type === 'chat.tool') {
+        setLive((current) => applyTool(current, payload))
+      } else if (event.type === 'chat.finished') {
+        append({
+          id: String(payload.message_id ?? event.id),
+          kind: 'assistant',
+          content: String(payload.text ?? ''),
+          run_id: event.run_id,
+          payload: payload.proposal_id ? { proposal_id: String(payload.proposal_id) } : null,
+          created_at: event.created_at,
+        })
+        setLive(EMPTY)
+        setRunning(false)
+      } else if (event.type === 'chat.failed') {
+        append({
+          id: String(payload.message_id ?? event.id),
+          kind: 'assistant',
+          content: `这一轮没能完成：${payload.error ?? '未知原因'}`,
+          run_id: event.run_id,
+          payload: { error: String(payload.kind ?? 'run_failed') },
+          created_at: event.created_at,
+        })
+        setLive(EMPTY)
+        setRunning(false)
+      }
+    }
+
+    return () => source.close()
+  }, [projectId, ready, append, sessionType])
+
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: 'end' })
+  }, [messages, live, running])
+
+  const send = useCallback(async () => {
+    const content = draft.trim()
+    if (!content || running) return
+    setError(null)
+    setDraft('')
+    setRunning(true)
+    setLive(EMPTY)
+    try {
+      const result = await api.sendMessage(projectId, content, sessionType)
+      runIds.current.add(result.run.id)
+      append({
+        id: result.message.id,
+        kind: result.message.kind,
+        content: result.message.content,
+        run_id: result.run.id,
+        payload: null,
+        created_at: new Date().toISOString(),
+      })
+    } catch (cause) {
+      setRunning(false)
+      setError(cause)
+      setDraft(content)
+    }
+  }, [draft, running, projectId, sessionType, append])
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      void send()
+    }
+  }
+
+  return {
+    messages, live, running, draft, setDraft, loading, ready, error, model,
+    send, onKeyDown, bottom,
+  }
+}
