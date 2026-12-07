@@ -1,0 +1,148 @@
+"""任务：状态机与领域模型。
+
+任务只能按状态机迁移，非法迁移直接报错；离开 supervising 的唯一合法前置是
+supervision.reviewed（人取消除外）。这是编排层必须强制的规则，所以放在领域层。
+"""
+
+from __future__ import annotations
+
+import secrets
+from dataclasses import dataclass, field
+from typing import Any
+
+# 状态
+CREATED = "created"
+ASSIGNED = "assigned"
+RUNNING = "running"
+SUBMITTED = "submitted"
+REVIEWING = "reviewing"
+SUPERVISING = "supervising"
+AWAITING_HUMAN = "awaiting_human"
+ACCEPTED = "accepted"
+REWORK = "rework"
+ESCALATED = "escalated"
+BLOCKED = "blocked"
+CANCELLED = "cancelled"
+
+# 终态：不再迁移，也不再占资源
+TERMINAL = (ACCEPTED, CANCELLED, ESCALATED)
+
+# 允许的迁移；键是 from，值是可达的 to 集合
+TRANSITIONS: dict[str, frozenset[str]] = {
+    CREATED: frozenset({ASSIGNED, CANCELLED}),
+    ASSIGNED: frozenset({RUNNING, BLOCKED, CANCELLED}),
+    RUNNING: frozenset({SUBMITTED, BLOCKED, CANCELLED}),
+    SUBMITTED: frozenset({REVIEWING, CANCELLED}),
+    REVIEWING: frozenset({SUPERVISING, AWAITING_HUMAN, CANCELLED}),
+    SUPERVISING: frozenset({REWORK, ASSIGNED, ESCALATED, CANCELLED}),
+    AWAITING_HUMAN: frozenset({ACCEPTED, SUPERVISING, CANCELLED}),
+    REWORK: frozenset({RUNNING, CANCELLED}),
+    ESCALATED: frozenset({ASSIGNED, CANCELLED}),
+    BLOCKED: frozenset({SUPERVISING, CANCELLED}),
+    ACCEPTED: frozenset(),
+    CANCELLED: frozenset(),
+}
+
+# 这些目标状态必须有 supervision.reviewed 事件才能进入
+NEEDS_SUPERVISION = frozenset({REWORK, ASSIGNED, ESCALATED})
+
+TITLE_LIMIT = 200
+CRITERIA_LIMIT = 8000
+
+
+class TaskError(ValueError):
+    """任务相关的用户可见错误。"""
+
+
+class IllegalTransition(TaskError):
+    """状态机不允许的迁移。"""
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    project_id: str
+    title: str
+    state: str
+    assignee_role_id: str | None = None
+    reviewer_role_id: str | None = None
+    acceptance_criteria: str = ""
+    parent_task_id: str | None = None
+    artifact_paths: tuple[str, ...] = ()
+    summary: str = ""
+    attempt: int = 1
+    created_at: str = ""
+    updated_at: str = ""
+
+
+def new_task_id() -> str:
+    return f"task_{secrets.token_hex(6)}"
+
+
+def can_transition(source: str, target: str) -> bool:
+    return target in TRANSITIONS.get(source, frozenset())
+
+
+def check_transition(source: str, target: str) -> None:
+    """非法迁移立刻报错，让编排层的 bug 暴露而不是静默写脏状态。"""
+    if source not in TRANSITIONS:
+        raise IllegalTransition(f"未知状态：{source}")
+    if target not in TRANSITIONS[source]:
+        raise IllegalTransition(f"任务不能从 {source} 迁移到 {target}")
+
+
+def normalize_title(title: str) -> str:
+    cleaned = (title or "").strip()
+    if not cleaned:
+        raise TaskError("任务标题不能为空")
+    if len(cleaned) > TITLE_LIMIT:
+        return cleaned[:TITLE_LIMIT] + "…"
+    return cleaned
+
+
+def normalize_criteria(text: str) -> str:
+    """验收标准在指派时冻结；空标准意味着无法验收，所以直接拒绝。"""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise TaskError("验收标准不能为空")
+    if len(cleaned) > CRITERIA_LIMIT:
+        raise TaskError(f"验收标准不能超过 {CRITERIA_LIMIT} 字")
+    return cleaned
+
+
+@dataclass(frozen=True)
+class TaskEvent:
+    """状态变更记录；from/to/操作者/原因四件套缺一不可。"""
+
+    state: str
+    actor_type: str
+    actor_id: str | None = None
+    reason: str = ""
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+__all__ = [
+    "ACCEPTED",
+    "ASSIGNED",
+    "AWAITING_HUMAN",
+    "BLOCKED",
+    "CANCELLED",
+    "CREATED",
+    "ESCALATED",
+    "NEEDS_SUPERVISION",
+    "REVIEWING",
+    "REWORK",
+    "RUNNING",
+    "SUBMITTED",
+    "SUPERVISING",
+    "TERMINAL",
+    "TRANSITIONS",
+    "IllegalTransition",
+    "Task",
+    "TaskError",
+    "can_transition",
+    "check_transition",
+    "new_task_id",
+    "normalize_criteria",
+    "normalize_title",
+]

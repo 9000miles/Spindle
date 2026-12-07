@@ -78,6 +78,39 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_project ON events (project_id, id);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id                  TEXT PRIMARY KEY,
+    project_id          TEXT NOT NULL,
+    title               TEXT NOT NULL,
+    state               TEXT NOT NULL,
+    assignee_role_id    TEXT,
+    reviewer_role_id    TEXT,
+    acceptance_criteria TEXT NOT NULL DEFAULT '',
+    parent_task_id      TEXT,
+    artifact_paths      TEXT NOT NULL DEFAULT '[]',
+    summary             TEXT NOT NULL DEFAULT '',
+    attempt             INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks (project_id, state);
+
+CREATE TABLE IF NOT EXISTS task_dependencies (
+    task_id          TEXT NOT NULL,
+    depends_on_task_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, depends_on_task_id)
+);
+
+CREATE TABLE IF NOT EXISTS path_locks (
+    path        TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    task_id     TEXT,
+    run_id      TEXT,
+    acquired_at TEXT NOT NULL,
+    expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_path_locks_project ON path_locks (project_id);
 """
 
 

@@ -26,8 +26,10 @@ from app.models.config import ResolvedModel
 
 # 一轮运行最多几次模型调用；超过视为不收敛，明确失败而不是无限烧 token
 MAX_STEPS = 12
-# 只给只读工具：写、改、删、执行 shell 一概不给，避免绕过提案
+# 只读工具：总指挥用这一组，写一律走提案
 READ_TOOLS = ["ls", "read_file", "glob", "grep"]
+# 执行角色在只读之外再放开写，写哪儿由 role.yaml 的 boundaries.write 决定
+WRITE_TOOLS = [*READ_TOOLS, "write_file", "edit_file"]
 
 EventSink = Callable[[dict[str, Any]], None]
 
@@ -51,26 +53,52 @@ def build_agent(
     system_prompt: str,
     tools: Sequence[BaseTool] = (),
     max_steps: int = MAX_STEPS,
+    write_paths: Sequence[str] | None = None,
 ):
-    """按项目目录建一个只读 deepagents 实例。
+    """按项目目录建一个 deepagents 实例。
 
-    自定义 FilesystemMiddleware 会顶替默认那一份，从而只暴露 READ_TOOLS；
-    permissions 再兜一层 deny，即使将来放开工具也写不进磁盘。
+    自定义 FilesystemMiddleware 会顶替默认那一份，从而只暴露选定的文件工具；
+    permissions 再兜一层，即使模型绕过工具也写不进边界之外。
+    write_paths 为 None 表示只读（总指挥），空列表表示可写但哪儿都不许写。
     """
     chat_model = model if isinstance(model, BaseChatModel) else to_chat_model(model)
     backend = FilesystemBackend(root_dir=project_dir, virtual_mode=True)
+    fs_tools = READ_TOOLS if write_paths is None else WRITE_TOOLS
     return create_deep_agent(
         model=chat_model,
         tools=list(tools),
         system_prompt=system_prompt,
-        middleware=[FilesystemMiddleware(backend=backend, tools=list(READ_TOOLS))],
-        permissions=_write_permissions(),
+        middleware=[FilesystemMiddleware(backend=backend, tools=list(fs_tools))],
+        permissions=write_permissions(write_paths or ()),
     )
 
 
-def _write_permissions() -> list[FilesystemPermission]:
-    """写操作整体 deny：写框架文件只能走提案，这条兜底不依赖工具裁剪。"""
-    return [FilesystemPermission(operations=["write"], paths=["/**"], mode="deny")]
+def write_permissions(write_paths: Sequence[str]) -> list[FilesystemPermission]:
+    """把角色写边界翻译成权限规则。
+
+    deepagents 的规则是「第一条命中即生效，全不命中则放行」，所以必须
+    先列允许的边界，最后用 deny `/**` 兜底；顺序反过来会全部被拒。
+    """
+    rules: list[FilesystemPermission] = []
+    for raw in write_paths:
+        pattern = _virtual_pattern(raw)
+        if pattern is not None:
+            rules.append(
+                FilesystemPermission(operations=["write"], paths=[pattern], mode="allow")
+            )
+    rules.append(FilesystemPermission(operations=["write"], paths=["/**"], mode="deny"))
+    return rules
+
+
+def _virtual_pattern(raw: str) -> str | None:
+    """把 `docs/**` 这类写边界转成虚拟路径模式；越界或绝对路径直接丢弃。"""
+    cleaned = raw.replace("\\", "/").strip()
+    if not cleaned or cleaned.startswith("/") or ".." in cleaned.split("/"):
+        return None
+    # 盘符开头的写法（C:/x）同样是绝对路径
+    if len(cleaned) > 1 and cleaned[1] == ":":
+        return None
+    return f"/{cleaned.strip('/')}"
 
 
 def run(
@@ -81,11 +109,17 @@ def run(
     messages: Sequence[BaseMessage],
     tools: Sequence[BaseTool] = (),
     max_steps: int = MAX_STEPS,
+    write_paths: Sequence[str] | None = None,
     on_event: EventSink | None = None,
 ) -> AgentRun:
     """跑一轮；messages 是完整对话历史，事件边跑边推给 on_event。"""
     agent = build_agent(
-        model, project_dir=project_dir, system_prompt=system_prompt, tools=tools, max_steps=max_steps
+        model,
+        project_dir=project_dir,
+        system_prompt=system_prompt,
+        tools=tools,
+        max_steps=max_steps,
+        write_paths=write_paths,
     )
     result = AgentRun()
     result.add("run.started", project_dir=str(project_dir))
@@ -149,4 +183,12 @@ def _final_text(messages: list[BaseMessage]) -> str:
     return ""
 
 
-__all__ = ["MAX_STEPS", "READ_TOOLS", "AgentRun", "build_agent", "run"]
+__all__ = [
+    "MAX_STEPS",
+    "READ_TOOLS",
+    "WRITE_TOOLS",
+    "AgentRun",
+    "build_agent",
+    "run",
+    "write_permissions",
+]

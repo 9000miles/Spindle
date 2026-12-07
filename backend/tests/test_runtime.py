@@ -86,10 +86,66 @@ def test_write_is_denied(tmp_path: Path) -> None:
 
 
 def test_permissions_block_writes(tmp_path: Path) -> None:
-    """即便将来放开了写工具，permissions 这一层也要拦住。"""
-    permissions = agent._write_permissions()
-    assert permissions[0].mode == "deny"
-    assert "write" in permissions[0].operations
+    """只读角色即便将来放开了写工具，permissions 这一层也要拦住。"""
+    permissions = agent.write_permissions(())
+    assert permissions[-1].mode == "deny"
+    assert permissions[-1].paths == ["/**"]
+    assert "write" in permissions[-1].operations
+
+
+def test_write_paths_become_allow_rules() -> None:
+    """执行角色的写边界翻译成 allow 规则，且必须在兜底 deny 之前。"""
+    permissions = agent.write_permissions(["docs/**", "src"])
+    assert [rule.mode for rule in permissions] == ["allow", "allow", "deny"]
+    assert permissions[0].paths == ["/docs/**"]
+    assert permissions[1].paths == ["/src"]
+
+
+def test_write_paths_drop_escapes() -> None:
+    """绝对路径与 `..` 一律丢弃，边界不能靠角色定义自己守住。"""
+    permissions = agent.write_permissions(["/etc/passwd", "../outside", ""])
+    assert [rule.mode for rule in permissions] == ["deny"]
+
+
+def test_executor_writes_inside_boundary(tmp_path: Path) -> None:
+    """执行角色能真的写到写边界内——M0 的 deny 在这里按 boundaries.write 放开。"""
+    project = _project(tmp_path)
+    (project / "docs").mkdir()
+    result = agent.run(
+        ScriptedChat(
+            replies=[
+                tool_call("c1", "write_file", file_path="/docs/a.md", content="内容"),
+                say("写好了"),
+            ]
+        ),
+        project_dir=project,
+        system_prompt="你是执行角色",
+        messages=[HumanMessage(content="写文件")],
+        write_paths=["docs/**"],
+    )
+    assert result.final_text == "写好了"
+    assert (project / "docs" / "a.md").read_text(encoding="utf-8") == "内容"
+
+
+def test_executor_cannot_write_outside_boundary(tmp_path: Path) -> None:
+    """边界之外必须被拒：这是角色权限的唯一实际拦截点。"""
+    project = _project(tmp_path)
+    result = agent.run(
+        ScriptedChat(
+            replies=[
+                tool_call("c1", "write_file", file_path="/src/main.py", content="坏"),
+                say("好"),
+            ]
+        ),
+        project_dir=project,
+        system_prompt="你是执行角色",
+        messages=[HumanMessage(content="写文件")],
+        write_paths=["docs/**"],
+    )
+    assert result.final_text == "好"
+    assert (project / "src" / "main.py").read_text(encoding="utf-8") == "print(1)\n"
+    results = [e for e in result.events if e["kind"] == "tool.result"]
+    assert "permission" in results[0]["result"].lower()
 
 
 def test_run_gives_up_after_max_steps(tmp_path: Path) -> None:

@@ -1,0 +1,251 @@
+"""任务仓储：任务、依赖 DAG 与状态迁移。
+
+状态迁移、事件写入与锁操作必须落在同一事务里，否则状态与审计会不一致。
+所以这里不做"先查后改"的分离调用，而是把迁移做成一个原子操作。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from app.core.clock import now_iso
+from app.core.db import init_db
+from app.domain.task import (
+    Task,
+    TaskError,
+    check_transition,
+    normalize_criteria,
+    normalize_title,
+)
+
+
+class TaskStore:
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def create(
+        self,
+        *,
+        project_id: str,
+        title: str,
+        acceptance_criteria: str,
+        assignee_role_id: str | None = None,
+        reviewer_role_id: str | None = None,
+        parent_task_id: str | None = None,
+        task_id: str | None = None,
+    ) -> Task:
+        """建任务；初始状态是 created，指派是单独的迁移。"""
+        clean_title = normalize_title(title)
+        clean_criteria = normalize_criteria(acceptance_criteria)
+        stamp = now_iso()
+        new_id = task_id or _new_id()
+        conn = init_db(self._db_path)
+        try:
+            conn.execute(
+                """INSERT INTO tasks
+                   (id, project_id, title, state, assignee_role_id, reviewer_role_id,
+                    acceptance_criteria, parent_task_id, artifact_paths, summary, attempt,
+                    created_at, updated_at)
+                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, '[]', '', 1, ?, ?)""",
+                (
+                    new_id,
+                    project_id,
+                    clean_title,
+                    assignee_role_id,
+                    reviewer_role_id,
+                    clean_criteria,
+                    parent_task_id,
+                    stamp,
+                    stamp,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        task = self.get(project_id, new_id)
+        if task is None:  # pragma: no cover - 刚插入必然存在
+            raise TaskError("任务创建失败")
+        return task
+
+    def get(self, project_id: str, task_id: str) -> Task | None:
+        conn = init_db(self._db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE project_id = ? AND id = ?", (project_id, task_id)
+            ).fetchone()
+        finally:
+            conn.close()
+        return _row_to_task(row) if row else None
+
+    def list(
+        self, project_id: str, *, state: str | None = None, limit: int = 200
+    ) -> list[Task]:
+        conn = init_db(self._db_path)
+        try:
+            if state:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE project_id = ? AND state = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (project_id, state, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM tasks WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (project_id, limit),
+                ).fetchall()
+        finally:
+            conn.close()
+        return [_row_to_task(row) for row in rows]
+
+    def transition(
+        self,
+        *,
+        project_id: str,
+        task_id: str,
+        target: str,
+        actor_type: str,
+        actor_id: str | None = None,
+        reason: str = "",
+        summary: str | None = None,
+        artifact_paths: list[str] | None = None,
+        attempt: int | None = None,
+    ) -> Task:
+        """迁移状态并在同一事务写 task.state_changed 事件。
+
+        校验在事务内重读当前状态后做，避免两个请求同时把 created 迁到 assigned。
+        """
+        conn = init_db(self._db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE project_id = ? AND id = ?", (project_id, task_id)
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise TaskError(f"任务不存在：{task_id}")
+            current = row["state"]
+            check_transition(current, target)
+            stamp = now_iso()
+            sets = ["state = ?", "updated_at = ?"]
+            values: list[Any] = [target, stamp]
+            if summary is not None:
+                sets.append("summary = ?")
+                values.append(summary)
+            if artifact_paths is not None:
+                sets.append("artifact_paths = ?")
+                values.append(json.dumps(artifact_paths, ensure_ascii=False))
+            if attempt is not None:
+                sets.append("attempt = ?")
+                values.append(attempt)
+            values.extend([project_id, task_id])
+            conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE project_id = ? AND id = ?", values)
+            conn.execute(
+                """INSERT INTO events
+                   (project_id, task_id, type, actor_type, actor_id, reason, payload, created_at)
+                   VALUES (?, ?, 'task.state_changed', ?, ?, ?, ?, ?)""",
+                (
+                    project_id,
+                    task_id,
+                    actor_type,
+                    actor_id,
+                    reason,
+                    json.dumps({"from": current, "to": target}, ensure_ascii=False),
+                    stamp,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        task = self.get(project_id, task_id)
+        if task is None:  # pragma: no cover
+            raise TaskError("任务迁移后消失")
+        return task
+
+    def add_dependency(self, *, task_id: str, depends_on_task_id: str) -> None:
+        """登记依赖；写入前检测环，DAG 不允许自环与间接环。"""
+        if task_id == depends_on_task_id:
+            raise TaskError("任务不能依赖自己")
+        conn = init_db(self._db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if _reaches(conn, depends_on_task_id, task_id):
+                conn.rollback()
+                raise TaskError("任务依赖会形成环")
+            conn.execute(
+                "INSERT OR IGNORE INTO task_dependencies (task_id, depends_on_task_id) VALUES (?, ?)",
+                (task_id, depends_on_task_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def dependencies(self, task_id: str) -> list[str]:
+        conn = init_db(self._db_path)
+        try:
+            rows = conn.execute(
+                "SELECT depends_on_task_id FROM task_dependencies WHERE task_id = ? ORDER BY depends_on_task_id",
+                (task_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [row["depends_on_task_id"] for row in rows]
+
+    def ready(self, project_id: str) -> list[Task]:
+        """依赖全部 accepted 的 assigned 任务才算就绪；这是入队条件。"""
+        rows = self.list(project_id, state="assigned", limit=500)
+        return [task for task in rows if self._deps_accepted(project_id, task.id)]
+
+    def _deps_accepted(self, project_id: str, task_id: str) -> bool:
+        for dep_id in self.dependencies(task_id):
+            dep = self.get(project_id, dep_id)
+            if dep is None or dep.state != "accepted":
+                return False
+        return True
+
+
+def _reaches(conn: sqlite3.Connection, start: str, target: str) -> bool:
+    """从 start 沿依赖边能否走到 target；用于加边前的环检测。"""
+    seen: set[str] = set()
+    stack = [start]
+    while stack:
+        node = stack.pop()
+        if node == target:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        rows = conn.execute(
+            "SELECT depends_on_task_id FROM task_dependencies WHERE task_id = ?", (node,)
+        ).fetchall()
+        stack.extend(row["depends_on_task_id"] for row in rows)
+    return False
+
+
+def _new_id() -> str:
+    from app.domain.task import new_task_id
+
+    return new_task_id()
+
+
+def _row_to_task(row: sqlite3.Row) -> Task:
+    return Task(
+        id=row["id"],
+        project_id=row["project_id"],
+        title=row["title"],
+        state=row["state"],
+        assignee_role_id=row["assignee_role_id"],
+        reviewer_role_id=row["reviewer_role_id"],
+        acceptance_criteria=row["acceptance_criteria"],
+        parent_task_id=row["parent_task_id"],
+        artifact_paths=tuple(json.loads(row["artifact_paths"] or "[]")),
+        summary=row["summary"],
+        attempt=int(row["attempt"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+__all__ = ["TaskStore"]

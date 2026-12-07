@@ -29,6 +29,7 @@ class EventStore:
         actor_type: str = "commander",
         actor_id: str | None = None,
         run_id: str | None = None,
+        task_id: str | None = None,
         payload: dict[str, Any] | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
@@ -38,10 +39,11 @@ class EventStore:
         try:
             cursor = conn.execute(
                 """INSERT INTO events
-                   (project_id, run_id, type, actor_type, actor_id, reason, payload, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (project_id, task_id, run_id, type, actor_type, actor_id, reason, payload, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     project_id,
+                    task_id,
                     run_id,
                     type,
                     actor_type,
@@ -59,6 +61,7 @@ class EventStore:
             "id": event_id,
             "type": type,
             "project_id": project_id,
+            "task_id": task_id,
             "run_id": run_id,
             "payload": payload or {},
             "created_at": stamp,
@@ -93,6 +96,7 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
         "id": int(row["id"]),
         "type": row["type"],
         "project_id": row["project_id"],
+        "task_id": row["task_id"],
         "run_id": row["run_id"],
         "payload": _load(row["payload"]),
         "created_at": row["created_at"],
