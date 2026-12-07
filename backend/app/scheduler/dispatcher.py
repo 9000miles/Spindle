@@ -1,7 +1,7 @@
 """最小调度器：把已指派的任务跑起来。
 
 M1 的范围（用户拍板）：异角色并行用线程、写冲突靠 PathLocks 排队、
-总指挥派活时自己标执行时机；看门狗的「等齐再放行、执行期锁定」屏障只留接口，
+总指挥派活时自己标执行时机；总指挥统筹资源的「等齐再放行、执行期锁定」屏障只留接口，
 M2 再实现。刻意不做数据库队列轮询：本地单用户，重启后不自动恢复 running
 是可接受的，写纸条排队只会多一层用不上的机制。
 """
@@ -147,7 +147,7 @@ class TaskDispatcher:
                     run_id=run_id,
                 )
             else:
-                # 看门狗屏障接口：M2 在这里等齐依赖任务、执行期锁定
+                # 总指挥资源统筹屏障接口：M2 在这里等齐依赖任务、执行期锁定
                 self._barrier(task, run_id)
 
             turn = executor.run_task(
@@ -186,7 +186,7 @@ class TaskDispatcher:
             self._finish(task_id)
 
     def _barrier(self, task: Task, run_id: str) -> None:
-        """看门狗屏障接口：M2 实现「等齐再放行、执行期锁定」，M1 空实现。"""
+        """总指挥资源统筹屏障接口：M2 实现「等齐再放行、执行期锁定」，M1 空实现。"""
         # shortcut: M1 无屏障；M2 在这里等齐依赖任务并在执行期禁止写入
 
     def _forward(self, task_id: str, run_id: str, event: dict) -> None:
