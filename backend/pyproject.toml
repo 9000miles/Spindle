@@ -1,7 +1,7 @@
 [project]
 name = "spindle"
 version = "0.1.0"
-description = "面向角色编程的 Agent 工具平台"
+description = "角色化协作的 Agent 工具平台"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115",
