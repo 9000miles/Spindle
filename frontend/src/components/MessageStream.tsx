@@ -25,8 +25,9 @@ export function MessageStream({
   const mine = messages
     .map((message, index) => (message.kind === 'user' ? { id: message.id, index, content: message.content } : null))
     .filter((item): item is { id: string; index: number; content: string } => item !== null)
-  // 未点过时默认最后一条实心，点击后切到点击的那条。
+  // 未点过时默认最后一条实心，点击后切到点击的那条；悬浮某条时该条高亮预览。
   const [active, setActive] = useState<string | null>(null)
+  const [preview, setPreview] = useState<string | null>(null)
   const current = active ?? mine[mine.length - 1]?.id ?? null
 
   return (
@@ -52,7 +53,11 @@ export function MessageStream({
         <div ref={bottom} />
       </div>
 
-      <nav className="markrail" aria-label="我的消息定位">
+      <nav
+        className="markrail"
+        aria-label="我的消息定位"
+        onMouseLeave={() => setPreview(null)}
+      >
         {/* 悬浮整条轨即一次总览所有我的消息，省去逐点悬浮。 */}
         <div className="markrail-overview" aria-label="我的消息总览">
           <div className="ov-title">我的消息 · {mine.length} 条</div>
@@ -60,6 +65,7 @@ export function MessageStream({
             <button
               key={item.id}
               className={current === item.id ? 'ov-row active' : 'ov-row'}
+              onMouseEnter={() => setPreview(item.id)}
               onClick={() => {
                 setActive(item.id)
                 document
@@ -72,19 +78,26 @@ export function MessageStream({
             </button>
           ))}
         </div>
-        {mine.map((item) => (
-          <button
-            key={item.id}
-            className={current === item.id ? 'mark active' : 'mark'}
-            aria-label="跳到我的消息"
-            onClick={() => {
-              setActive(item.id)
-              document
-                .getElementById(`msg-${item.id}`)
-                ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-            }}
-          />
-        ))}
+        {mine.map((item, index) => {
+          const state = current === item.id ? ' active' : preview === item.id ? ' preview' : ''
+          return (
+            <button
+              key={item.id}
+              className={`mark${state}`}
+              aria-label={`跳到我的第 ${index + 1} 条消息`}
+              aria-current={current === item.id ? 'true' : undefined}
+              onMouseEnter={() => setPreview(item.id)}
+              onFocus={() => setPreview(item.id)}
+              onBlur={() => setPreview(null)}
+              onClick={() => {
+                setActive(item.id)
+                document
+                  .getElementById(`msg-${item.id}`)
+                  ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+              }}
+            />
+          )
+        })}
       </nav>
     </div>
   )
