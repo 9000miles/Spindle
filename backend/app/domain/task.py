@@ -74,6 +74,8 @@ class Task:
     reviewer_role_id: str | None = None
     dispatch_mode: str = DISPATCH_NOW
     acceptance_criteria: str = ""
+    # 总指挥派单时留下的原文；任务详情给用户看，不是工具调用的 JSON
+    dispatch_text: str = ""
     parent_task_id: str | None = None
     artifact_paths: tuple[str, ...] = ()
     summary: str = ""

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -17,7 +18,13 @@ from pydantic import BaseModel, Field
 from app.api.deps import get_projects, get_settings
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.config import Settings
-from app.domain.chat import ChatError, new_run_id, normalize_content
+from app.domain.chat import (
+    SESSION_COMMANDER,
+    ChatError,
+    new_run_id,
+    normalize_content,
+    normalize_session_type,
+)
 from app.domain.project_service import ProjectService
 from app.orchestrator.chat import ChatService
 from app.orchestrator.proposals import ProposalService
@@ -74,10 +81,12 @@ def _event_store(settings: Settings = Depends(get_settings)) -> EventStore:
 
 def _service(
     project_id: str,
+    session_type: str = SESSION_COMMANDER,
     settings: Settings = Depends(get_settings),
     projects: ProjectService = Depends(get_projects),
 ) -> ChatService:
     project_dir = projects.resolve_dir(project_id)
+    session_type = normalize_session_type(session_type)
     from app.api.task_runtime import dispatcher_for  # 延迟导入：注册表依赖本模块的 publish
 
     dispatcher = dispatcher_for(project_id, settings=settings, projects=projects)
@@ -95,7 +104,7 @@ def _service(
         publish(project_id, type_, run_id, payload)
 
     def done_for(run_id: str) -> None:
-        _active.finish(project_id, run_id)
+        _active.finish(project_id, run_id, session_type)
 
     return ChatService(
         store=ChatStore(settings.state_db),
@@ -106,29 +115,44 @@ def _service(
         tasks=tasks,
         publish=publish_for,
         on_done=done_for,
+        session_type=session_type,
     )
+
+
+def _validate_session(project_dir: Path, session_type: str) -> str:
+    """角色会话要先确认角色真实存在，避免凭空造出一个对话对象。"""
+    session_type = normalize_session_type(session_type)
+    if session_type.startswith("role:"):
+        from app.bootstrap.schema import load_framework
+
+        role_id = session_type[len("role:") :]
+        if load_framework(project_dir).role(role_id) is None:
+            raise ChatError(f"角色不存在：{role_id}")
+    return session_type
 
 
 @router.post("/api/projects/{project_id}/chat", status_code=202)
 def send_message(
     project_id: str,
     body: SendBody,
+    session_type: str = SESSION_COMMANDER,
     projects: ProjectService = Depends(get_projects),
     service: ChatService = Depends(_service),
 ) -> dict:
-    """发一条消息给总指挥；同一项目上一轮没跑完时明确拒绝。"""
-    projects.resolve_dir(project_id)
+    """发一条消息给总指挥或某个角色；同一会话上一轮没跑完时明确拒绝。"""
+    project_dir = projects.resolve_dir(project_id)
+    session_type = _validate_session(project_dir, session_type)
     content = normalize_content(body.content)
     run_id = new_run_id()
     try:
-        _active.start(project_id, run_id)
+        _active.start(project_id, run_id, session_type)
     except RunBusy as exc:
         raise ChatError(str(exc)) from exc
 
     try:
         message = service.send(content, run_id=run_id)
     except Exception:
-        _active.finish(project_id, run_id)
+        _active.finish(project_id, run_id, session_type)
         raise
     return {
         "run": {"id": run_id, "status": "running"},
@@ -142,16 +166,22 @@ def send_message(
 
 
 @router.get("/api/projects/{project_id}/chat")
-def current_run(project_id: str, projects: ProjectService = Depends(get_projects)) -> dict:
+def current_run(
+    project_id: str,
+    session_type: str = SESSION_COMMANDER,
+    projects: ProjectService = Depends(get_projects),
+) -> dict:
     """当前是否有正在跑的对话；刷新页面时据此决定是否继续等。"""
     projects.get(project_id)
-    run_id = _active.current(project_id)
+    session_type = normalize_session_type(session_type)
+    run_id = _active.current(project_id, session_type)
     return {"run": {"id": run_id, "status": "running"} if run_id else None}
 
 
 @router.get("/api/projects/{project_id}/messages")
 def list_messages(
     project_id: str,
+    session_type: str = SESSION_COMMANDER,
     projects: ProjectService = Depends(get_projects),
     service: ChatService = Depends(_service),
     events: EventStore = Depends(_event_store),

@@ -29,6 +29,28 @@ def test_create_starts_in_created(tmp_path: Path) -> None:
     assert task.attempt == 1
 
 
+def test_dispatch_text_round_trips(tmp_path: Path) -> None:
+    """派单原文要原样落库，任务详情给用户看的是它而不是工具调用 JSON。"""
+    task = _store(tmp_path).create(
+        project_id="p1",
+        title="写文档",
+        acceptance_criteria="有 README",
+        dispatch_text="请为项目写一份 README，说明用途与安装步骤。",
+    )
+    assert _store(tmp_path).get("p1", task.id).dispatch_text == (
+        "请为项目写一份 README，说明用途与安装步骤。"
+    )
+
+
+def test_count_only_counts_requested_project(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.create(project_id="p1", title="a", acceptance_criteria="x")
+    store.create(project_id="p1", title="b", acceptance_criteria="x")
+    store.create(project_id="p2", title="c", acceptance_criteria="x")
+    assert store.count("p1") == 2
+    assert store.count("p2") == 1
+
+
 def test_title_and_criteria_are_required(tmp_path: Path) -> None:
     store = _store(tmp_path)
     with pytest.raises(t.TaskError):

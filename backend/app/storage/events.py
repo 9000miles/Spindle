@@ -80,6 +80,18 @@ class EventStore:
             conn.close()
         return [_row_to_event(row) for row in rows]
 
+    def latest_activity(self, project_id: str) -> str | None:
+        """项目最近活动时间；项目卡片据此排序与显示相对时间。"""
+        conn = init_db(self._db_path)
+        try:
+            row = conn.execute(
+                "SELECT MAX(created_at) AS latest FROM events WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return str(row["latest"]) if row and row["latest"] else None
+
     def latest_id(self, project_id: str) -> int:
         conn = init_db(self._db_path)
         try:

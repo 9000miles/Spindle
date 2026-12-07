@@ -7,7 +7,15 @@ from pathlib import Path
 import pytest
 
 from app.core.db import init_db
-from app.domain.chat import KIND_ASSISTANT, KIND_SYSTEM, KIND_USER, ChatError, normalize_content
+from app.domain.chat import (
+    KIND_ASSISTANT,
+    KIND_SYSTEM,
+    KIND_USER,
+    ChatError,
+    normalize_content,
+    normalize_session_type,
+    role_session_type,
+)
 from app.storage.chat import ChatStore
 
 
@@ -27,6 +35,27 @@ def test_ensure_session_is_idempotent(store: ChatStore) -> None:
 
 def test_sessions_are_isolated_per_project(store: ChatStore) -> None:
     assert store.ensure_session("a").id != store.ensure_session("b").id
+
+
+def test_role_session_is_isolated_from_commander(store: ChatStore) -> None:
+    """角色对话与总指挥对话必须是两条消息流，互不串扰。"""
+    commander = store.ensure_session("proj")
+    role = store.ensure_session("proj", "role:dev")
+    assert commander.id != role.id
+    store.add_message(session_id=commander.id, kind=KIND_USER, content="给总指挥")
+    store.add_message(session_id=role.id, kind=KIND_USER, content="给开发者")
+    assert [m.content for m in store.messages(commander.id)] == ["给总指挥"]
+    assert [m.content for m in store.messages(role.id)] == ["给开发者"]
+    assert store.get_session("proj", "role:dev").id == role.id
+
+
+def test_normalize_session_type_validates_role_id() -> None:
+    assert normalize_session_type(None) == "commander"
+    assert normalize_session_type("") == "commander"
+    assert normalize_session_type("role:dev") == "role:dev"
+    assert role_session_type("qa") == "role:qa"
+    with pytest.raises(ChatError):
+        normalize_session_type("role:")
 
 
 def test_messages_are_appended_in_order(store: ChatStore) -> None:

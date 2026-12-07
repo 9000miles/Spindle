@@ -96,6 +96,7 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
         acceptance_criteria: str,
         assignee_role_id: str | None = None,
         dispatch_mode: str = "now",
+        dispatch_text: str = "",
     ) -> dict[str, Any]:
         """建一条任务并指派给角色。dispatch_mode：now 立刻开工 / piggyback 捎带干 / queued 排队。
 
@@ -104,6 +105,7 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
             acceptance_criteria: 验收标准，指派后冻结
             assignee_role_id: 执行角色 id，先建角色再派活
             dispatch_mode: 由你判断——急着要就 now，手头有活顺手做就 piggyback，等后续触发就 queued
+            dispatch_text: 你派活时给人看的完整说明，人会在任务详情里读到；不要写工具调用格式
         """
         if tasks is None:
             return {"error": "框架尚未建立，先设计组织并通过审批"}
@@ -120,6 +122,7 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
                 acceptance_criteria=clean_criteria,
                 assignee_role_id=role,
                 dispatch_mode=dispatch_mode,
+                dispatch_text=dispatch_text,
             )
         except Exception as exc:
             return {"error": str(exc)}

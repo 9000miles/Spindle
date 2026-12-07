@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     assignee_role_id    TEXT,
     reviewer_role_id    TEXT,
     acceptance_criteria TEXT NOT NULL DEFAULT '',
+    dispatch_text       TEXT NOT NULL DEFAULT '',
     dispatch_mode       TEXT NOT NULL DEFAULT 'now',
     parent_task_id      TEXT,
     artifact_paths      TEXT NOT NULL DEFAULT '[]',
@@ -128,11 +129,15 @@ def connect(db_path: Path) -> sqlite3.Connection:
 def init_db(db_path: Path) -> sqlite3.Connection:
     conn = connect(db_path)
     conn.executescript(SCHEMA)
-    # 老库没有 dispatch_mode 列；显式补上，避免升级后一用任务就报错
+    # 老库缺列时显式补上，避免升级后一用任务就报错
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
     if "dispatch_mode" not in columns:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN dispatch_mode TEXT NOT NULL DEFAULT 'now'"
+        )
+    if "dispatch_text" not in columns:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN dispatch_text TEXT NOT NULL DEFAULT ''"
         )
     conn.commit()
     return conn

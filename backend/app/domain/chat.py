@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 SESSION_COMMANDER = "commander"
+ROLE_SESSION_PREFIX = "role:"
 
 KIND_USER = "user"
 KIND_ASSISTANT = "assistant"
@@ -52,6 +53,21 @@ class Message:
     def to_llm(self) -> dict[str, str]:
         """转成模型消息；系统消息不进上下文，它只是给人看的分隔。"""
         return {"role": "user" if self.kind == KIND_USER else "assistant", "content": self.content}
+
+
+def role_session_type(role_id: str) -> str:
+    """角色对话的 session type；与总指挥会话隔离，靠前缀区分。"""
+    return f"{ROLE_SESSION_PREFIX}{role_id}"
+
+
+def normalize_session_type(session_type: str | None) -> str:
+    """API 入参归一化；空值按总指挥，角色会话要求带合法角色 id。"""
+    value = str(session_type or "").strip()
+    if not value:
+        return SESSION_COMMANDER
+    if value.startswith(ROLE_SESSION_PREFIX) and not value[len(ROLE_SESSION_PREFIX) :].strip():
+        raise ChatError("角色会话缺少角色 id")
+    return value
 
 
 def new_session_id() -> str:

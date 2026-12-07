@@ -15,7 +15,14 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.clock import now_iso
-from app.domain.chat import KIND_ASSISTANT, KIND_USER, ChatError, Message, Session
+from app.domain.chat import (
+    KIND_ASSISTANT,
+    KIND_USER,
+    SESSION_COMMANDER,
+    ChatError,
+    Message,
+    Session,
+)
 from app.models import config as model_config
 from app.orchestrator.proposals import ProposalService
 from app.runtime import commander
@@ -36,6 +43,7 @@ class ChatService:
         publish: Callable[[str, str, dict[str, Any]], None],
         on_done: Callable[[str], None],
         tasks: Any | None = None,
+        session_type: str = SESSION_COMMANDER,
     ) -> None:
         self._store = store
         self._home = home
@@ -45,10 +53,12 @@ class ChatService:
         self._publish = publish
         self._on_done = on_done
         self._tasks = tasks  # 框架有效时才注入；bootstrap 阶段总指挥没有任务工具
+        # 总指挥与角色共用同一套流程，靠 session_type 隔离消息流
+        self._session_type = session_type
 
     def send(self, content: str, *, run_id: str) -> Message:
         """落一条用户消息并启动后台运行；返回刚写入的消息。"""
-        session = self._store.ensure_session(self._project_id)
+        session = self._store.ensure_session(self._project_id, self._session_type)
         message = self._store.add_message(
             session_id=session.id, kind=KIND_USER, content=content, run_id=run_id
         )
@@ -68,7 +78,7 @@ class ChatService:
 
     def session(self) -> Session | None:
         """只查不建：没有会话说明还没发过消息，不必凭空造一个。"""
-        return self._store.get_session(self._project_id)
+        return self._store.get_session(self._project_id, self._session_type)
 
     def _run(self, session_id: str, run_id: str, user_message: Message) -> None:
         """后台线程主体：任何异常都要变成 chat.failed 事件与一条可见的助手消息。"""

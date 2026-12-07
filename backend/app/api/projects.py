@@ -7,8 +7,12 @@ from pathlib import Path
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from app.api.deps import get_projects
+from app.api.deps import get_projects, get_settings
+from app.bootstrap.schema import FRAMEWORK_VALID, load_framework
+from app.core.config import Settings
 from app.domain.project_service import ProjectService, ProjectView
+from app.storage.events import EventStore
+from app.storage.tasks import TaskStore
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -28,8 +32,33 @@ class RelocateBody(BaseModel):
 
 
 @router.get("")
-def list_projects(projects: ProjectService = Depends(get_projects)) -> dict:
-    return {"projects": [vars(view) for view in projects.list()]}
+def list_projects(
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """项目列表；卡片需要的角色数/任务数/最近活动在这里聚合，前端不自行拼。"""
+    tasks = TaskStore(settings.state_db)
+    events = EventStore(settings.state_db)
+    items: list[dict] = []
+    for view in projects.list():
+        row = vars(view)
+        row["role_count"] = _role_count(view)
+        row["task_count"] = tasks.count(view.id) if view.available else 0
+        row["last_activity"] = events.latest_activity(view.id)
+        items.append(row)
+    return {"projects": items}
+
+
+def _role_count(view: ProjectView) -> int:
+    """框架无效时算 0；列表不该因为某个项目损坏就整体失败。"""
+    if view.framework != FRAMEWORK_VALID or not view.available:
+        return 0
+    from pathlib import Path
+
+    try:
+        return len(load_framework(Path(view.path)).roles)
+    except Exception:
+        return 0
 
 
 @router.post("", status_code=201)

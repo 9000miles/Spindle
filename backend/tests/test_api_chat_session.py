@@ -1,0 +1,36 @@
+"""对话 API 会话隔离冒烟：session_type 作为 query 参数不被依赖注入冲突破坏。"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.main import create_app
+
+
+@pytest.fixture()
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    app = create_app(Settings(home=tmp_path / "workspace"))
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        yield client
+
+
+def test_messages_and_current_run_accept_session_type(client: TestClient) -> None:
+    client.post("/api/projects", json={"name": "demo"})
+    # 默认会话与角色会话的查询参数都要能被端点与依赖同时正确解析
+    assert client.get("/api/projects/demo/messages").status_code == 200
+    assert client.get("/api/projects/demo/messages", params={"session_type": "role:dev"}).status_code == 200
+    assert client.get("/api/projects/demo/chat").status_code == 200
+    assert client.get("/api/projects/demo/chat", params={"session_type": "role:dev"}).status_code == 200
+
+
+def test_project_list_has_card_aggregates(client: TestClient) -> None:
+    client.post("/api/projects", json={"name": "demo"})
+    project = client.get("/api/projects").json()["projects"][0]
+    assert project["role_count"] == 0  # 框架尚未建立
+    assert project["task_count"] == 0
+    assert project["last_activity"] is None

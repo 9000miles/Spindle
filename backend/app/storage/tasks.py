@@ -38,6 +38,7 @@ class TaskStore:
         parent_task_id: str | None = None,
         task_id: str | None = None,
         dispatch_mode: str | None = None,
+        dispatch_text: str = "",
     ) -> Task:
         """建任务；初始状态是 created，指派是单独的迁移。"""
         clean_title = normalize_title(title)
@@ -50,9 +51,9 @@ class TaskStore:
             conn.execute(
                 """INSERT INTO tasks
                    (id, project_id, title, state, assignee_role_id, reviewer_role_id,
-                    acceptance_criteria, dispatch_mode, parent_task_id, artifact_paths,
-                    summary, attempt, created_at, updated_at)
-                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, '[]', '', 1, ?, ?)""",
+                    acceptance_criteria, dispatch_text, dispatch_mode, parent_task_id,
+                    artifact_paths, summary, attempt, created_at, updated_at)
+                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, ?, '[]', '', 1, ?, ?)""",
                 (
                     new_id,
                     project_id,
@@ -60,6 +61,7 @@ class TaskStore:
                     assignee_role_id,
                     reviewer_role_id,
                     clean_criteria,
+                    dispatch_text,
                     mode,
                     parent_task_id,
                     stamp,
@@ -83,6 +85,17 @@ class TaskStore:
         finally:
             conn.close()
         return _row_to_task(row) if row else None
+
+    def count(self, project_id: str) -> int:
+        """项目任务总数；项目卡片只需要数字，不读整批任务。"""
+        conn = init_db(self._db_path)
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?", (project_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row["n"])
 
     def list(
         self, project_id: str, *, state: str | None = None, limit: int = 200
@@ -248,6 +261,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         reviewer_role_id=row["reviewer_role_id"],
         dispatch_mode=row["dispatch_mode"] if "dispatch_mode" in row.keys() else "now",
         acceptance_criteria=row["acceptance_criteria"],
+        dispatch_text=row["dispatch_text"] if "dispatch_text" in row.keys() else "",
         parent_task_id=row["parent_task_id"],
         artifact_paths=tuple(json.loads(row["artifact_paths"] or "[]")),
         summary=row["summary"],

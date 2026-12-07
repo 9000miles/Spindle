@@ -42,17 +42,21 @@ class TaskPort:
         acceptance_criteria: str,
         assignee_role_id: str,
         dispatch_mode: str = t.DISPATCH_NOW,
+        dispatch_text: str = "",
     ) -> dict[str, Any]:
         """建任务并当场指派：验收标准与执行时机在这一步定下，之后冻结。"""
         roles = {role["id"] for role in self.list_roles()}
         if assignee_role_id not in roles:
             raise TaskPortError(f"角色不存在：{assignee_role_id}")
         mode = t.normalize_dispatch_mode(dispatch_mode)
+        # 模型偶尔不填派单原文；此时用标题+标准拼一段，保证详情页不空白
+        text = str(dispatch_text or "").strip() or f"{title}\n\n验收标准：{acceptance_criteria}"
         task = self._store.create(
             project_id=self._dispatcher.project_id,
             title=title,
             acceptance_criteria=acceptance_criteria,
             dispatch_mode=mode,
+            dispatch_text=text,
         )
         assigned = self._store.transition(
             project_id=self._dispatcher.project_id,
