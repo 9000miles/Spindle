@@ -1,0 +1,65 @@
+"""应用入口：装配路由、中间件与生命周期。
+
+服务只监听 127.0.0.1；没有 token，所以本机校验中间件是唯一的外部入口防线。
+配置由 create_app 显式注入，测试因此不需要碰真实工作区。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app import __version__
+from app.api import projects as projects_api
+from app.api.deps import get_projects, get_settings
+from app.api.security import is_allowed_origin, is_local_host
+from app.core.config import Settings, load_settings
+from app.core.db import init_db
+from app.domain.project import ProjectError
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    resolved = settings or load_settings()
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        resolved.ensure_home()
+        init_db(resolved.state_db).close()
+        yield
+
+    app = FastAPI(title="Spindle", version=__version__, lifespan=lifespan)
+    app.dependency_overrides[get_settings] = lambda: resolved
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        """拒绝非本机 Host 与跨站 Origin；放行不带 Origin 的本机请求。"""
+        if not is_local_host(request.headers.get("host")):
+            return JSONResponse({"detail": "只接受本机访问"}, status_code=403)
+        if not is_allowed_origin(request.headers.get("origin")):
+            return JSONResponse({"detail": "跨站请求被拒绝"}, status_code=403)
+        return await call_next(request)
+
+    @app.exception_handler(ProjectError)
+    async def project_error_handler(_: Request, exc: ProjectError) -> JSONResponse:
+        """项目登记错误属于用户输入问题，用 400 回传原始消息。"""
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.get("/api/health")
+    def health() -> dict:
+        return {
+            "ok": True,
+            "version": __version__,
+            "home": str(resolved.home),
+            "db": resolved.state_db.is_file(),
+        }
+
+    app.include_router(projects_api.router)
+    return app
+
+
+app = create_app()
+
+__all__ = ["app", "create_app", "get_projects"]
