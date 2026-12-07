@@ -14,11 +14,14 @@ from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api import projects as projects_api
+from app.api import proposals as proposals_api
 from app.api.deps import get_projects, get_settings
 from app.api.security import is_allowed_origin, is_local_host
+from app.bootstrap.schema import FrameworkError
 from app.core.config import Settings, load_settings
 from app.core.db import init_db
 from app.domain.project import ProjectError
+from app.domain.proposal import ProposalError
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -47,6 +50,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """项目登记错误属于用户输入问题，用 400 回传原始消息。"""
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    @app.exception_handler(ProposalError)
+    async def proposal_error_handler(_: Request, exc: ProposalError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(FrameworkError)
+    async def framework_error_handler(_: Request, exc: FrameworkError) -> JSONResponse:
+        """框架校验失败要带上全部错误项，前端据此提示要修什么。"""
+        return JSONResponse({"detail": str(exc), "errors": exc.errors}, status_code=400)
+
     @app.get("/api/health")
     def health() -> dict:
         return {
@@ -57,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     app.include_router(projects_api.router)
+    app.include_router(proposals_api.router)
     return app
 
 

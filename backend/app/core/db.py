@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS change_proposals (
     edited_at      TEXT,
     decided_by     TEXT,
     decided_at     TEXT,
-    reason         TEXT
+    reason         TEXT,
+    error          TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (

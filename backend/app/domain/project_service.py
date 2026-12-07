@@ -6,10 +6,9 @@
 
 from __future__ import annotations
 
-import datetime as dt
 from dataclasses import dataclass
 from pathlib import Path
-
+from app.bootstrap.schema import FRAMEWORK_MISSING, check_framework
 from app.core.config import Settings
 from app.domain.project import (
     Project,
@@ -18,14 +17,9 @@ from app.domain.project import (
     find_by_path,
     load_registry,
     make_slug,
-    normalize_path,
     save_registry,
     validate_slug,
 )
-
-FRAMEWORK_MISSING = "missing"
-FRAMEWORK_VALID = "valid"
-FRAMEWORK_INVALID = "invalid"
 
 
 @dataclass(frozen=True)
@@ -40,20 +34,10 @@ class ProjectView:
     framework: str
 
 
-def _now() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-
-
 def framework_status(project_dir: Path) -> str:
-    """判断 .spindle 状态：缺失 / 有效 / 待修复。
-
-    有效性校验（组织树、角色定义）由 bootstrap 层实现，这里只区分是否存在，
-    缺失与存在但未校验先都返回 missing/valid，完整校验在 M0 后续步骤接入。
-    """
-    spindle_dir = project_dir / ".spindle"
-    if not spindle_dir.is_dir():
-        return FRAMEWORK_MISSING
-    return FRAMEWORK_VALID if (spindle_dir / "project.yaml").is_file() else FRAMEWORK_INVALID
+    """判断 .spindle 状态；校验规则全部来自 bootstrap 层，这里只转发结果。"""
+    status, _ = check_framework(project_dir)
+    return status
 
 
 class ProjectService:
