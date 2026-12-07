@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spindle 对话中枢原型 v4 · 总指挥编排</title>
+<style>
+:root{
+  --ink:#131416;--ink2:#191a1c;--ink3:#1f2023;--ink4:#27282b;
+  --line:#2c2d31;--line2:#202124;
+  --text:#e8e9ea;--dim:#b9bbbf;--faint:#96999e;
+  --accent:#d6d7d9;--accent-hi:#f0f1f2;--accent-deep:#3e4045;
+  --ok:#7fa88a;--warn:#bfa05c;--bad:#c4796b;--info:#8ca4be;
+  --serif:'Newsreader','Noto Serif SC','Sitka Text',Georgia,serif;
+  --mono:'JetBrains Mono','Cascadia Mono',Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--ink);color:var(--text);
+  font-family:var(--serif);font-size:15px;line-height:1.65;-webkit-font-smoothing:antialiased}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:var(--ink)}
+::-webkit-scrollbar-thumb{background:#3a3c40;border-radius:4px}
+::-webkit-scrollbar-thumb:hover{background:#5a5c62}
+button{font:inherit;color:inherit;cursor:pointer}
+h1,h2,h3,p{margin:0}
+:focus-visible{outline:1px solid var(--accent-hi);outline-offset:2px}
+
+/* 演示切换条（非产品界面） */
+.demo{position:fixed;z-index:99;top:0;left:0;right:0;height:36px;display:flex;align-items:center;
+  gap:6px;padding:0 12px;background:#0b0c0d;border-bottom:1px solid var(--line);font:12px var(--mono)}
+.demo b{color:var(--faint);font-weight:400;margin-right:6px}
+.demo button{background:transparent;border:1px solid var(--line);color:var(--dim);
+  padding:3px 10px;font:12px var(--mono)}
+.demo button.on{background:var(--ink3);border-color:var(--accent-deep);color:var(--accent-hi)}
+body{padding-top:36px}
+
+.topbar{height:50px;display:flex;align-items:center;gap:14px;padding:0 22px;
+  border-bottom:1px solid var(--line);background:var(--ink2)}
+.brand{font-size:18px;color:var(--text)}
+.topbar .sep{width:1px;height:20px;background:var(--line)}
+.sel{font:13px var(--mono);color:var(--dim);border:1px solid var(--line);
+  padding:6px 11px;background:var(--ink3);min-width:132px;text-align:left}
+.sel:hover{border-color:var(--accent-deep);color:var(--accent-hi)}
+.topbar .spacer{flex:1}
+.top-right{font:12px var(--mono);color:var(--faint)}
+
+.view{display:none;height:calc(100vh - 86px);min-height:600px}
+.view.on{display:flex;flex-direction:column}
+.page{padding:28px 32px;overflow:auto;height:100%}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;
+  padding-bottom:16px;border-bottom:1px solid var(--line);margin-bottom:22px}
+.page-head h1{font-size:26px;font-weight:400;margin:3px 0 0}
+.label{font:11px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--faint)}
+.sub{font-size:13px;color:var(--dim)}
+.btn{font:12px var(--mono);padding:8px 15px;background:transparent;border:1px solid var(--line);color:var(--dim)}
+.btn:hover{border-color:var(--accent-deep);color:var(--accent-hi)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ink)}
+.btn.small{padding:5px 10px;font-size:11px}
+.tools{display:flex;align-items:center;gap:10px;margin-bottom:20px}
+.tools input,.tools select{background:var(--ink2);border:1px solid var(--line);
+  padding:9px 12px;font:13px var(--mono);color:var(--text)}
+.tools input{width:270px}
+.cards{list-style:none;margin:0;padding:0;display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
+.card{border:1px solid var(--line);border-left:2px solid var(--line);
+  background:var(--ink2);padding:17px 19px 15px;cursor:pointer}
+.card:hover{border-color:var(--accent-deep);background:var(--ink3)}
+.card.run{border-left-color:var(--accent)}.card.wait{border-left-color:var(--warn)}
+.card.ok{border-left-color:var(--ok)}.card.bad{border-left-color:var(--bad)}
+.card h2{font-size:18px;font-weight:400;margin:0 0 3px}
+.card .path{font:12px var(--mono);color:var(--faint);margin:0;word-break:break-all}
+.card .doing{font-size:13px;color:var(--dim);margin:14px 0;min-height:44px}
+.card .foot{display:flex;justify-content:space-between;align-items:center;
+  border-top:1px solid var(--line2);padding-top:10px;font:11px var(--mono);color:var(--faint)}
+.dot{width:6px;height:6px;display:inline-block;background:var(--faint);margin-right:6px}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}.dot.run{background:var(--accent)}
+
+/* ===== 工作台：所有对话共用这一套组件 ===== */
+.workbench{flex:1;display:flex;min-height:0}
+.chat{flex:1;display:flex;flex-direction:column;min-width:0}
+.chat-head{padding:11px 24px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
+.chat-head h1{font-size:18px;font-weight:400}
+.crumb{font:12px var(--mono);color:var(--faint);display:flex;align-items:center;gap:6px}
+.crumb a{cursor:pointer;color:var(--dim);border-bottom:1px dotted var(--faint)}
+.crumb a:hover{color:var(--accent-hi)}
+.crumb b{color:var(--accent);font-weight:400}
+.chat-head .who{font:12px var(--mono);color:var(--faint)}
+.chat-head .spacer{flex:1}
+
+/* 编排提示条：告诉用户消息先过总指挥 */
+.orch-bar{padding:7px 24px;background:var(--ink3);border-bottom:1px solid var(--line);
+  font:11px var(--mono);color:var(--dim);display:flex;align-items:center;gap:9px}
+.orch-bar .gate{color:var(--warn)}
+.orch-bar .synced{color:var(--ok);margin-left:auto}
+
+.stream{flex:1;overflow:auto;padding:24px 28px 12px;display:flex;flex-direction:column;gap:24px}
+.msg{max-width:740px}
+.msg.me{align-self:flex-end;align-items:flex-end;text-align:right}
+.msg.them{align-self:flex-start;border-left:1px solid var(--line);padding-left:15px}
+.msg.them.role{border-left-color:#3a4a42}
+.msg.them.group{border-left-color:#4a4258}
+/* 始终显示角色名（本次拍板） */
+.msg .who{font:11px var(--mono);color:var(--faint);margin-bottom:5px;display:block}
+.msg .who b{color:var(--dim);font-weight:400}
+.msg .bubble{background:var(--ink3);border:1px solid var(--line);padding:11px 15px;text-align:left;display:inline-block}
+.msg .time{font:11px var(--mono);color:var(--faint);margin-top:6px}
+.msg .orch-tag{font:10px var(--mono);color:var(--ok);border:1px solid #37493d;padding:1px 6px;margin-left:8px}
+.md>p{margin:0 0 11px}.md>p:last-child{margin-bottom:0}
+.md h2{font-size:17px;font-weight:400;margin:14px 0 8px;color:var(--accent-hi)}
+.md ul{margin:6px 0 11px;padding-left:20px}.md li{margin:3px 0}
+.md code{font:12px var(--mono);background:var(--ink4);padding:1px 5px}
+.md pre{background:var(--ink);border:1px solid var(--line);padding:10px 12px;overflow:auto}
+.md pre code{background:none;padding:0}
+.md a{color:var(--info);text-decoration:underline;text-underline-offset:3px}
+.fold{border:1px dashed var(--line);background:var(--ink2);font:12px var(--mono);margin:9px 0}
+.fold>summary{padding:6px 10px;cursor:pointer;color:var(--dim);list-style:none;display:flex;gap:10px;align-items:center}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::before{content:'▸';color:var(--faint)}
+.fold[open]>summary::before{content:'▾'}
+.fold .inner{padding:9px 11px;border-top:1px dashed var(--line);color:var(--dim);
+  white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}
+.tag{font:10px var(--mono);color:var(--faint);border:1px solid var(--line);padding:1px 6px}
+.tag.done{color:var(--ok);border-color:#37493d}
+
+/* composer：支持 @ 点名 */
+.composer{border-top:1px solid var(--line);padding:13px 24px 16px;background:var(--ink);position:relative}
+.composer textarea{width:100%;min-height:58px;background:var(--ink2);border:1px solid var(--line);
+  padding:10px 13px;color:var(--text);font:15px var(--serif);resize:vertical}
+.composer .foot{display:flex;justify-content:space-between;align-items:center;margin-top:9px}
+.mention-pop{position:absolute;bottom:74px;left:24px;width:280px;background:var(--ink2);
+  border:1px solid var(--accent-deep);display:none;z-index:5}
+.mention-pop.on{display:block}
+.mention-pop .h{padding:7px 11px;border-bottom:1px solid var(--line);font:11px var(--mono);color:var(--faint)}
+.mention-pop .opt{padding:8px 11px;font:13px var(--mono);color:var(--dim);cursor:pointer;
+  display:flex;justify-content:space-between;border-bottom:1px solid var(--line2)}
+.mention-pop .opt:hover{background:var(--ink3);color:var(--accent-hi)}
+.mention-pop .opt.picked{color:var(--ok)}
+.picked-bar{display:none;gap:6px;align-items:center;margin-bottom:8px;font:11px var(--mono);color:var(--faint)}
+.picked-bar.on{display:flex}
+.pchip{border:1px solid #37493d;color:var(--ok);padding:2px 8px;cursor:pointer}
+
+.markrail{width:28px;border-left:1px solid var(--line2);background:var(--ink);
+  display:flex;flex-direction:column;align-items:center;padding:24px 0;gap:8px;flex:none}
+.mark{width:20px;height:28px;border:0;background:transparent;position:relative;cursor:pointer}
+/* 菱形点：空心=普通消息，实心=当前定位到的一条；默认最后一条实心 */
+.mark::after{content:'';position:absolute;left:7px;top:11px;width:8px;height:8px;
+  background:transparent;border:1px solid #6a6c72;transform:rotate(45deg)}
+.mark:hover::after,.mark:focus-visible::after{border-color:var(--accent-hi)}
+.mark.active::after{background:var(--accent-hi);border-color:var(--accent-hi)}
+/* 悬浮预览：不点开也能扫一眼自己那条消息；浮层压在对话流上，不占布局 */
+.mark .peek{display:none;position:absolute;right:calc(100% + 10px);top:-8px;width:280px;
+  z-index:40;text-align:left;background:var(--ink2);border:1px solid var(--accent-deep);
+  box-shadow:-8px 8px 24px rgba(0,0,0,.5);padding:9px 11px;cursor:default}
+.mark:hover .peek,.mark:focus-visible .peek{display:block}
+.peek-h{display:block;font:10px var(--mono);color:var(--faint);margin-bottom:5px}
+.peek-b{font-size:12px;line-height:1.55;color:var(--dim);word-break:break-word;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.peek-more{display:block;font:10px var(--mono);color:var(--faint);margin-top:5px}
+
+/* 右侧面板：对话 / 任务 / 组织 */
+.panel{width:392px;border-left:1px solid var(--line);background:var(--ink2);
+  display:flex;flex-direction:column;overflow:hidden;flex:none}
+.panel.hide{display:none}
+.panel-head{display:flex;justify-content:space-between;align-items:center;
+  padding:11px 15px;border-bottom:1px solid var(--line)}
+.panel-tabs{display:flex;border-bottom:1px solid var(--line)}
+.p-tab{flex:1;text-align:center;padding:10px 0;font:12px var(--mono);color:var(--faint);
+  background:transparent;border:0;border-bottom:2px solid transparent}
+.p-tab.on{color:var(--accent-hi);border-bottom-color:var(--accent)}
+.p-tab .n{font-size:10px;color:var(--faint);margin-left:4px}
+.pbody{flex:1;overflow:auto;display:none;flex-direction:column}
+.pbody.on{display:flex}
+.psearch{padding:11px 13px 8px}
+.psearch input{width:100%;background:var(--ink);border:1px solid var(--line);
+  padding:8px 11px;font:13px var(--mono);color:var(--text)}
+
+/* 对话块：总指挥页的核心，一屏看清所有角色线程 */
+.convblock{margin:0 13px 10px;border:1px solid var(--line);border-left:2px solid var(--line);
+  background:var(--ink3);padding:11px 13px;cursor:pointer}
+.convblock:hover{border-color:var(--accent-deep);background:var(--ink4)}
+.convblock.live{border-left-color:var(--accent)}
+.convblock .top{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.convblock .top b{font-weight:400;font-size:14px}
+.convblock .top .rid{font:10px var(--mono);color:var(--faint)}
+.convblock .top .t{margin-left:auto;font:11px var(--mono);color:var(--faint)}
+.convblock .prev{font-size:12px;color:var(--dim);line-height:1.5;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.convblock .prev em{font-style:normal;color:var(--faint)}
+.convblock .foot{display:flex;justify-content:space-between;align-items:center;
+  margin-top:8px;padding-top:7px;border-top:1px solid var(--line2);
+  font:11px var(--mono);color:var(--faint)}
+.convblock .foot .go{color:var(--dim)}
+.convblock:hover .foot .go{color:var(--accent-hi)}
+.unread{background:var(--warn);color:var(--ink);padding:0 6px;font:10px var(--mono)}
+.conv-hint{padding:10px 14px;font:11px var(--mono);color:var(--faint);line-height:1.7;
+  border-top:1px dashed var(--line);margin-top:auto}
+
+/* 任务/组织 tab（复用 v3.1） */
+.chips{display:flex;gap:5px;padding:0 13px 11px;overflow-x:auto;flex-wrap:wrap}
+.chip{font:11px var(--mono);padding:4px 9px;border:1px solid var(--line);
+  background:transparent;color:var(--faint);white-space:nowrap}
+.chip.on{background:var(--ink4);border-color:var(--accent-deep);color:var(--accent-hi)}
+.tgroup{border-bottom:1px solid var(--line2)}
+.tgroup>summary{padding:9px 14px;cursor:pointer;list-style:none;font:12px var(--mono);
+  color:var(--dim);display:flex;align-items:center;gap:7px;position:sticky;top:0;background:var(--ink2)}
+.tgroup>summary::-webkit-details-marker{display:none}
+.tgroup>summary::before{content:'▸';color:var(--faint)}
+.tgroup[open]>summary::before{content:'▾'}
+.tgroup .cnt{color:var(--faint);margin-left:auto}
+.task-item{margin:0 13px 9px;border:1px solid var(--line);background:var(--ink3);padding:10px 11px;cursor:pointer}
+.task-item:hover{border-color:var(--accent-deep)}
+.task-item b{font-weight:400;font-size:13px;display:block;margin-bottom:3px}
+.task-item .desc{font-size:12px;color:var(--dim);line-height:1.45;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.task-item .m{font:11px var(--mono);color:var(--faint);margin-top:5px;display:block}
+.node{padding:6px 9px;border-left:1px solid var(--line);font-size:13px;cursor:pointer;display:flex;align-items:center;gap:7px}
+.node:hover{background:var(--ink3)}
+.node .tog{font:11px var(--mono);color:var(--faint);width:12px;display:inline-block;flex:none}
+.node .nm{flex:1}
+.node .meta{font:11px var(--mono);color:var(--faint)}
+.node.is-org{color:var(--accent-hi)}
+.node.is-role{color:var(--text)}
+.node.collapsed + .node-children{display:none}
+.node-children{margin-left:11px;border-left:1px dashed var(--line)}
+.node-filter-hit{background:var(--ink3)}
+
+/* 抽屉 */
+.drawer{position:fixed;top:86px;right:0;bottom:0;width:460px;z-index:60;
+  background:var(--ink2);border-left:1px solid var(--accent-deep);
+  box-shadow:-12px 0 30px rgba(0,0,0,.45);overflow:auto;display:none}
+.drawer.on{display:block}
+.drawer-head{display:flex;justify-content:space-between;align-items:center;
+  padding:16px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--ink2);z-index:1}
+.drawer-head h2{font-size:18px;font-weight:400}
+.blk{padding:17px 20px;border-bottom:1px solid var(--line)}
+.blk h3{font:11px var(--mono);letter-spacing:.09em;color:var(--faint);margin:0 0 10px}
+.kv{display:grid;grid-template-columns:92px 1fr;gap:8px 12px;font-size:13px}
+.kv dt{color:var(--faint)}.kv dd{margin:0;color:var(--dim)}
+.note-text{background:var(--ink);border:1px solid var(--line);border-left:2px solid var(--accent);
+  padding:12px 14px;font-size:14px;line-height:1.7;color:var(--text)}
+
+/* 弹窗 */
+.overlay{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.6);display:none;
+  align-items:center;justify-content:center}
+.overlay.on{display:flex}
+.dialog{width:680px;max-height:80vh;overflow:auto;background:var(--ink2);border:1px solid var(--accent-deep)}
+.dialog-head{display:flex;justify-content:space-between;align-items:center;
+  padding:15px 20px;border-bottom:1px solid var(--line)}
+.dialog-head h2{font-size:18px;font-weight:400}
+.dialog-body{padding:18px 20px}
+.path-input{display:flex;gap:8px;margin-bottom:14px}
+.path-input input{flex:1;background:var(--ink);border:1px solid var(--line);
+  padding:9px 11px;font:13px var(--mono);color:var(--text)}
+.dirlist{list-style:none;margin:0;padding:0;border:1px solid var(--line)}
+.dirlist li{display:flex;align-items:center;justify-content:space-between;
+  padding:9px 12px;border-bottom:1px solid var(--line2);font:13px var(--mono)}
+.dirlist li:last-child{border-bottom:0}
+.dirlist li:hover{background:var(--ink3)}
+.tagline{font:11px var(--mono);color:var(--faint)}
+.dialog-foot{border-top:1px solid var(--line);padding:14px 20px;
+  display:flex;align-items:center;gap:10px}
+.dialog-foot .hinttext{font-size:12px;color:var(--dim);flex:1}
+</style>
+</head>
+<body>
+
+<div class="demo">
+  <b>编排中枢原型 v4</b>
+  <button class="on" data-go="home">① 首页</button>
+  <button data-go="commander">② 总指挥页（对话块）</button>
+  <button data-go="role">③ 角色对话页（点名）</button>
+  <button data-go="group">④ @多角色同聊</button>
+  <button data-go="addproj">⑤ 添加项目弹窗</button>
+</div>
+
+<!-- ① 首页（沿用定稿） -->
+<section class="view on" id="home">
+  <div class="topbar"><span class="brand">Spindle</span><span class="spacer"></span>
+    <span class="top-right">全局设置</span></div>
+  <div class="page">
+    <div class="page-head">
+      <div><span class="label">项目</span><h1>全部项目</h1>
+        <div class="sub" style="margin-top:6px">4 个项目 · 每个项目拥有独立的角色、工件与记忆</div></div>
+      <button class="btn primary" onclick="show('addproj')">＋ 添加项目</button>
+    </div>
+    <div class="tools">
+      <input placeholder="搜索名称或路径…">
+      <select><option>排序：最近活动</option><option>按名称</option><option>按创建时间</option><option>按路径</option></select>
+      <span class="sub" style="margin-left:auto">无刷新按钮 · 窗口聚焦自动更新</span>
+    </div>
+    <ul class="cards">
+      <li class="card run"><h2>产品官网</h2><p class="path">G:\work\product-site</p>
+        <p class="doing">开发：正在写首页组件，定价页等你确认文案</p>
+        <div class="foot"><span><i class="dot run"></i>运行中 · 100 角色 · 128 任务</span><span>2 分钟前</span></div></li>
+      <li class="card wait"><h2>季度报告</h2><p class="path">D:\docs\q4-report</p>
+        <p class="doing">数据分析提交了一份提案，等你拍板</p>
+        <div class="foot"><span><i class="dot warn"></i>等你确认 · 4 角色 · 8 任务</span><span>18 分钟前</span></div></li>
+      <li class="card ok"><h2>知识库整理</h2><p class="path">D:\notes\kb</p>
+        <p class="doing">全部 6 条任务已验收</p>
+        <div class="foot"><span><i class="dot ok"></i>就绪 · 3 角色 · 6 任务</span><span>昨天</span></div></li>
+    </ul>
+  </div>
+</section>
+
+<!-- ②③④ 统一工作台：通过 openThread 切换会话，组件不重复 -->
+<section class="view" id="workbench">
+  <div class="topbar">
+    <span class="brand">Spindle</span><span class="sep"></span>
+    <button class="sel" onclick="show('home')">产品官网 ▾</button>
+    <span class="spacer"></span><span class="top-right">step-5-preview · 127.0.0.1</span>
+  </div>
+  <div class="workbench">
+    <div class="chat">
+      <div class="chat-head">
+        <h1>产品官网</h1>
+        <nav class="crumb" id="crumb"></nav>
+        <span class="who" id="chatWho"></span>
+        <span class="spacer"></span>
+        <button class="btn small" id="togglePanel" onclick="togglePanel()">展开面板 →</button>
+      </div>
+      <div class="orch-bar" id="orchBar"></div>
+      <div class="stream" id="stream"></div>
+      <div class="composer">
+        <div class="picked-bar" id="pickedBar"></div>
+        <textarea id="input" placeholder="说点什么（输入 @ 点名角色 · Enter 发送 · Shift+Enter 换行）"
+          oninput="onInput()" onkeydown="onKey(event)"></textarea>
+        <div class="mention-pop" id="mentionPop">
+          <div class="h">@ 点名角色（可多选，发送后总指挥主持同聊）</div>
+          <div id="mentionOpts"></div>
+        </div>
+        <div class="foot"><span class="label">所有消息先经总指挥编排 · Markdown 可用</span>
+          <button class="btn primary" onclick="send()">发送</button></div>
+      </div>
+    </div>
+    <div class="markrail" id="markrail" title="点击定位到我的消息"></div>
+
+    <aside class="panel hide" id="sidePanel">
+      <div class="panel-head"><span class="label">对话 / 任务 / 组织</span>
+        <button class="btn small" onclick="togglePanel()">收起 ×</button></div>
+      <div class="panel-tabs">
+        <button class="p-tab on" data-tab="conv" onclick="panelTab('conv')">对话<span class="n" id="tabConvN">4</span></button>
+        <button class="p-tab" data-tab="tasks" onclick="panelTab('tasks')">任务<span class="n">128</span></button>
+        <button class="p-tab" data-tab="org" onclick="panelTab('org')">组织<span class="n">100</span></button>
+      </div>
+
+      <!-- 对话块：总指挥页总览 -->
+      <div class="pbody on" id="panelConv">
+        <div class="psearch"><input placeholder="搜索角色或最近对话…" oninput="filterConv()"></div>
+        <div id="convList"></div>
+        <div class="conv-hint">每个角色一个对话块 · 显示最近往来，点击进入该角色的完整对话页<br>
+          群聊会话也会出现在这里，由总指挥主持</div>
+      </div>
+
+      <!-- 任务 tab -->
+      <div class="pbody" id="panelTasks">
+        <div class="psearch"><input placeholder="搜索任务标题、派单文本…"></div>
+        <div class="chips">
+          <button class="chip on">全部<span class="n">128</span></button>
+          <button class="chip">进行中<span class="n">6</span></button>
+          <button class="chip">待确认<span class="n">3</span></button>
+          <button class="chip">排队<span class="n">12</span></button>
+          <button class="chip">已完成<span class="n">103</span></button>
+        </div>
+        <details class="tgroup" open><summary><i class="dot run"></i>进行中<span class="cnt">6</span></summary>
+          <div class="task-item" onclick="openDrawer()">
+            <b>编写首页</b><div class="desc">请开发实现首页，含 Hero、产品特性、行动号召三块。</div>
+            <span class="m"><i class="dot run"></i>运行中 · dev · 2 分钟前</span></div>
+          <div class="task-item" onclick="openDrawer()">
+            <b>实现登录注册</b><div class="desc">按设计稿实现登录与注册表单，包含校验与错误提示。</div>
+            <span class="m"><i class="dot run"></i>运行中 · dev · 15 分钟前</span></div>
+        </details>
+        <details class="tgroup" open><summary><i class="dot warn"></i>待确认<span class="cnt">3</span></summary>
+          <div class="task-item" onclick="openDrawer()">
+            <b>定价页文案</b><div class="desc">三档价格文案已写好，需用户确认后才能发布。</div>
+            <span class="m"><i class="dot warn"></i>待确认 · qa · 30 分钟前</span></div>
+        </details>
+        <details class="tgroup"><summary><i class="dot ok"></i>已完成<span class="cnt">103</span></summary>
+          <div class="task-item" onclick="openDrawer()"><b>搭建项目骨架</b>
+            <div class="desc">初始化 Vite + React 工程，配置路由与样式基线。</div>
+            <span class="m"><i class="dot ok"></i>已验收 · dev · 昨天</span></div>
+        </details>
+      </div>
+
+      <!-- 组织 tab：整棵树默认全展开 -->
+      <div class="pbody" id="panelOrg">
+        <div class="psearch"><input placeholder="搜索组织或角色…" oninput="renderOrg()"></div>
+        <div id="orgTree" style="padding:0 0 14px"></div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ⑤ 添加项目弹窗（沿用） -->
+<section class="view" id="addproj">
+  <div class="topbar"><span class="brand">Spindle</span><span class="spacer"></span><span class="top-right">全局设置</span></div>
+  <div class="page"><div class="page-head"><div><span class="label">项目</span><h1>全部项目</h1></div></div>
+    <p class="sub">弹窗从首页「添加项目」打开，一个入口完成新建 / 打开 / 接入。</p></div>
+</section>
+<div class="overlay" id="addOverlay">
+  <div class="dialog">
+    <div class="dialog-head"><h2>添加项目</h2><button class="btn small" onclick="show('home')">关闭 ×</button></div>
+    <div class="dialog-body">
+      <div class="path-input"><input value="G:\work\" placeholder="输入或选择目录">
+        <button class="btn">↑ 上级</button><button class="btn">新建文件夹</button></div>
+      <ul class="dirlist">
+        <li><span>product-site/</span><span class="tagline">含 .spindle · 100 角色 → 载入</span></li>
+        <li><span>new-site/</span><span class="tagline">空目录 → 在此新建项目</span></li>
+        <li><span>notes-kb/</span><span class="tagline">含文件 · 12 项 → 按现有内容接入</span></li>
+      </ul>
+    </div>
+    <div class="dialog-foot"><span class="hinttext">选中目录后自动判断该做什么。</span>
+      <button class="btn primary">打开 / 接入</button></div>
+  </div>
+</div>
+
+<!-- 任务抽屉 -->
+<div class="drawer" id="drawerTask">
+  <div class="drawer-head"><h2>编写首页</h2><button class="btn small" onclick="closeDrawer()">关闭 ×</button></div>
+  <div class="blk"><h3>状态</h3><dl class="kv">
+    <dt>当前状态</dt><dd><i class="dot run"></i>运行中</dd>
+    <dt>执行角色</dt><dd>开发工程师（dev）</dd>
+    <dt>执行时机</dt><dd>马上干</dd></dl></div>
+  <div class="blk"><h3>任务说明（总指挥派单原文）</h3>
+    <div class="note-text">请实现产品官网首页，包含 Hero、产品特性、行动号召三个区块，适配桌面和手机。定价页文案等用户确认后再动。</div></div>
+  <div class="blk"><h3>验收标准</h3><div class="sub">首页三块内容齐全 · 响应式适配 1280 / 375</div></div>
+  <div class="blk"><button class="btn primary" onclick="openThread('dev')">进入执行角色对话 →</button></div>
+</div>
+
+<script>
+/* ============ 数据：所有会话共用一套渲染，体现统一线程模型 ============ */
+const THREADS = {
+  commander: {
+    title:'总指挥', who:'与总指挥对话 · 总览与调度', kind:'commander',
+    bar:'总指挥是唯一入口：所有消息先到这里编排，再决定谁回复、派什么任务',
+    messages:[
+      {who:'me',text:'帮我做个产品官网，首页、定价页、关于页。定价页文案要等我确认再写。',time:'16:42'},
+      {who:'总指挥',text:'我扫了一遍项目，目录是空的。按「总指挥 → 开发 → 检查」设计组织，任务已派下去：\n\n• 首页 — 交给开发，马上开工\n• 定价页 — 文案等你确认，先排队\n• 检查页面 — 等开发提交后再上\n\n右侧「对话」页能看到各角色的往来，点进去就是他的完整对话页。',
+        time:'16:43',think:'项目为空 → 先建组织 → 开发实现 → 检查验收 → 定价页需人工确认故排队',
+        tools:'create_task × 3（首页 / 定价页 / 检查）'},
+      {who:'me',text:'定价页先别动，我改完文案再告诉你。',time:'16:45'},
+      {who:'总指挥',text:'好，定价页保持排队。刚才开发问了一个首页细节，我已同步给他，并让他继续推进 Hero 区块。',time:'16:45'}
+    ]
+  },
+  dev: {
+    title:'开发工程师', who:'与开发工程师对话 · 点名视图', kind:'role',
+    bar:'消息先经总指挥编排 · 此轮已同步给总指挥', synced:'总指挥已同步',
+    messages:[
+      {who:'me',text:'首页进度怎么样？Hero 区块写完了吗？',time:'16:50'},
+      {who:'开发工程师',text:'Hero 区块已完成，正在写产品特性区。目前改动：\n\nsrc/pages/Home.tsx      +86 -0\nsrc/components/Hero.tsx +41 -0\n\n这一轮结束就提交检查。',time:'16:51',
+        tools:'write_file × 2',orch:true},
+      {who:'me',text:'很好，行动号召区块的按钮文案用「开始使用」。',time:'16:52'},
+      {who:'开发工程师',text:'收到，我会按这个文案改按钮，改完一起提交。',time:'16:53',orch:true}
+    ]
+  },
+  qa: {
+    title:'检查员', who:'与检查员对话 · 点名视图', kind:'role',
+    bar:'消息先经总指挥编排 · 此轮已同步给总指挥', synced:'总指挥已同步',
+    messages:[
+      {who:'me',text:'首页提交后你重点检查什么？',time:'16:30'},
+      {who:'检查员',text:'我会核对三块内容是否齐全、1280 和 375 两种宽度的响应式、以及按钮文案是否与要求一致。开发一提交我就上。',time:'16:31',orch:true}
+    ]
+  },
+  group: {
+    title:'项目组同聊', who:'总指挥主持 · 开发工程师 / 检查员', kind:'group',
+    bar:'@ 多角色同聊：你发的每条消息由总指挥编排后分发，角色按自己身份回复',
+    messages:[
+      {who:'me',text:'@开发工程师 @检查员 首页这版我们过一下，有问题直接说。',time:'16:58'},
+      {who:'总指挥',text:'我把这条转给开发和检查，首页验收标准按之前冻结的三块 + 响应式执行。',time:'16:58'},
+      {who:'开发工程师',text:'行动号召按钮文案已改成「开始使用」，稍后提交。',time:'17:00',orch:true},
+      {who:'检查员',text:'我等提交后按冻结的标准查，不中途改标准。',time:'17:01',orch:true}
+    ]
+  }
+};
+const ROLES = [
+  {name:'开发工程师',id:'dev'},{name:'检查员',id:'qa'},
+  {name:'设计师',id:'designer'},{name:'文案',id:'writer'}
+];
+const ORG = {
+  '总指挥':{type:'org',children:['技术组','内容组','质量组']},
+  '技术组':{type:'org',children:['开发工程师','前端工程师','架构师']},
+  '内容组':{type:'org',children:['文案','设计师']},
+  '质量组':{type:'org',children:['检查员','测试工程师']},
+  '开发工程师':{type:'role',id:'dev'}, '前端工程师':{type:'role',id:'fe'},
+  '架构师':{type:'role',id:'arch'}, '文案':{type:'role',id:'writer'},
+  '设计师':{type:'role',id:'designer'}, '检查员':{type:'role',id:'qa'},
+  '测试工程师':{type:'role',id:'tester'}
+};
+let current='commander', picked=[], panelOpen=false, collapsedOrgs=new Set();
+
+/* ============ 渲染 ============ */
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function renderThread(){
+  const t=THREADS[current];
+  const crumb=document.getElementById('crumb');
+  if(current==='commander'){
+    crumb.innerHTML='<b>总指挥</b>';
+  }else{
+    crumb.innerHTML='<a onclick="openThread(\'commander\')">总指挥</a> › <b>'+esc(t.title)+'</b>';
+  }
+  document.getElementById('chatWho').textContent=t.who;
+  const bar=document.getElementById('orchBar');
+  bar.innerHTML='<span class="gate">◈</span><span>'+esc(t.bar)+'</span>'+
+    (t.synced?'<span class="synced">✓ '+esc(t.synced)+'</span>':'');
+  const stream=document.getElementById('stream');
+  stream.innerHTML=t.messages.map((m,i)=>{
+    const me=m.who==='me';
+    const who=me?'我':m.who;
+    let body='';
+    if(me){body='<div class="bubble">'+esc(m.text).replace(/\n/g,'<br>')+'</div>';}
+    else{
+      body='<span class="who"><b>'+esc(who)+'</b>'+(m.orch?'<span class="orch-tag">总指挥已同步</span>':'')+'</span>'+
+        '<div class="md">'+esc(m.text).replace(/\n/g,'<br>')+
+        (m.think?'<details class="fold"><summary>思考过程 <span class="tag">已折叠</span></summary><div class="inner">'+esc(m.think)+'</div></details>':'')+
+        (m.tools?'<details class="fold"><summary>工具调用 · '+esc(m.tools)+' <span class="tag done">完成</span></summary><div class="inner">（默认折叠，展开可看）</div></details>':'')+
+        '</div>';
+    }
+    return '<div class="msg '+(me?'me':'them '+(t.kind==='group'?'group':'role'))+'" id="msg-'+i+'">'+
+      body+'<div class="time">'+esc(m.time)+'</div></div>';
+  }).join('');
+  const mine=t.messages.map((m,i)=>({m,i})).filter(x=>x.m.who==='me');
+  const lastMine=mine.length?mine[mine.length-1].i:-1;
+  activeMark=lastMine; // 没点过时默认最后一条实心
+  const marks=mine.map(({m,i})=>
+    '<button class="mark'+(i===lastMine?' active':'')+'" data-i="'+i+'" '+
+      'aria-label="定位到 '+esc(m.time)+' 我的消息" onclick="locate('+i+')">'+
+      '<span class="peek"><span class="peek-h">我 · '+esc(m.time)+'</span>'+
+      '<span class="peek-b">'+esc(m.text)+'</span>'+
+      '<span class="peek-more">点击定位 ↓</span></span></button>').join('');
+  document.getElementById('markrail').innerHTML=marks;
+  stream.scrollTop=stream.scrollHeight;
+}
+let activeMark=-1;
+function locate(i){
+  activeMark=i;
+  document.querySelectorAll('.mark').forEach(b=>b.classList.toggle('active',Number(b.dataset.i)===i));
+  document.getElementById('msg-'+i).scrollIntoView({block:'center',behavior:'smooth'});
+}
+
+function renderConvBlocks(){
+  const ids=Object.keys(THREADS).filter(k=>k!=='commander');
+  document.getElementById('convList').innerHTML=ids.map(id=>{
+    const t=THREADS[id], last=t.messages[t.messages.length-1];
+    const me=last.who==='me';
+    const prev=me?'<em>你：</em>'+esc(last.text):'<em>'+esc(last.who)+'：</em>'+esc(last.text);
+    return '<div class="convblock '+(id==='group'?'':'live')+'" data-text="'+esc(t.title)+' '+esc(last.text)+'" onclick="openThread(\''+id+'\')">'+
+      '<div class="top"><b>'+esc(t.title)+'</b><span class="rid">'+(id==='group'?'group':id)+'</span><span class="t">'+esc(last.time)+'</span></div>'+
+      '<div class="prev">'+prev+'</div>'+
+      '<div class="foot"><span>'+(id==='group'?'总指挥主持 · 4 人':'消息经总指挥编排')+'</span>'+
+      '<span class="go">进入对话 →</span></div></div>';
+  }).join('');
+}
+function filterConv(){
+  const q=event.target.value.trim().toLowerCase();
+  document.querySelectorAll('.convblock').forEach(el=>{
+    el.style.display=(!q||el.dataset.text.includes(q))?'':'none';
+  });
+}
+
+function openThread(id){
+  current=id;
+  ['commander','role','group'].forEach(v=>document.getElementById('workbench').dataset.thread=id);
+  if(id==='commander'){panelOpen=true;panelTab('conv');}
+  document.getElementById('sidePanel').classList.toggle('hide',!panelOpen);
+  document.getElementById('togglePanel').textContent=panelOpen?'收起面板 ×':'展开面板 →';
+  renderThread();renderConvBlocks();
+  if(id!=='commander'&&document.getElementById('workbench').dataset.view!=='group'){}
+  show(id==='commander'?'commander':'workbench', id==='commander'?'commander':(id==='group'?'group':'role'));
+}
+function togglePanel(){
+  panelOpen=!panelOpen;
+  document.getElementById('sidePanel').classList.toggle('hide',!panelOpen);
+  document.getElementById('togglePanel').textContent=panelOpen?'收起面板 ×':'展开面板 →';
+}
+function panelTab(t){
+  ['conv','tasks','org'].forEach(x=>document.getElementById('panel'+x[0].toUpperCase()+x.slice(1)).classList.toggle('on',x===t));
+  document.querySelectorAll('.p-tab').forEach(b=>b.classList.toggle('on',b.dataset.tab===t));
+  if(t==='org')renderOrg();
+}
+/* 整棵树默认全展开：组织节点可折叠，角色节点点开对话；搜索只做高亮不过滤 */
+function renderOrg(){
+  const box=document.getElementById('orgTree');
+  const q=(document.querySelector('#panelOrg .psearch input')||{}).value||'';
+  const hit=n=>q && n.toLowerCase().includes(q.toLowerCase());
+  function node(name){
+    const c=ORG[name],isOrg=c.type==='org',collapsed=collapsedOrgs.has(name);
+    const cls='node '+(isOrg?'is-org':'is-role')+(hit(name)?' node-filter-hit':'')+(collapsed?' collapsed':'');
+    const tog=isOrg?'<span class="tog" onclick="event.stopPropagation();toggleOrg(\''+name+'\')">'+(collapsed?'▸':'▾')+'</span>':'<span class="tog">·</span>';
+    const kids=(c.children||[]).map(node).join('');
+    return '<div class="'+cls+'" onclick="'+(isOrg?'toggleOrg':'openRoleThread')+'(\''+name+'\')">'+
+      tog+'<span class="nm">'+esc(name)+'</span><span class="meta">'+(isOrg?c.children.length+' 下级':c.id)+'</span></div>'+
+      (kids?'<div class="node-children">'+kids+'</div>':'');
+  }
+  box.innerHTML=node('总指挥');
+}
+function toggleOrg(name){
+  if(collapsedOrgs.has(name))collapsedOrgs.delete(name);else collapsedOrgs.add(name);
+  renderOrg();
+}
+function openRoleThread(name){
+  const role=ROLES.find(r=>r.name===name);
+  if(role)openThread(role.id);
+}
+function openDrawer(){document.getElementById('drawerTask').classList.add('on')}
+function closeDrawer(){document.getElementById('drawerTask').classList.remove('on')}
+
+/* @ 点名 */
+function onInput(){
+  const v=document.getElementById('input').value;
+  const at=v.lastIndexOf('@');
+  const pop=document.getElementById('mentionPop');
+  if(at>=0&&v.slice(at).indexOf(' ')===-1){
+    document.getElementById('mentionOpts').innerHTML=ROLES.map(r=>
+      '<div class="opt '+(picked.includes(r.id)?'picked':'')+'" onclick="pick(\''+r.id+'\')">'+
+      '<span>'+esc(r.name)+'</span><span>'+r.id+'</span></div>').join('');
+    pop.classList.add('on');
+  }else pop.classList.remove('on');
+}
+function pick(id){
+  if(!picked.includes(id))picked.push(id);else picked=picked.filter(x=>x!==id);
+  renderPicked();onInput();
+}
+function renderPicked(){
+  const bar=document.getElementById('pickedBar');
+  bar.classList.toggle('on',picked.length>0);
+  bar.innerHTML='<span>点名：</span>'+picked.map(id=>{
+    const r=ROLES.find(x=>x.id===id);
+    return '<span class="pchip" onclick="pick(\''+id+'\')">'+esc(r.name)+' ×</span>';
+  }).join('');
+}
+function onKey(e){
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}
+}
+function send(){
+  const input=document.getElementById('input');
+  if(!input.value.trim())return;
+  THREADS[current].messages.push({who:'me',text:input.value.trim(),
+    time:new Date().toTimeString().slice(0,5)});
+  input.value='';picked=[];renderPicked();
+  document.getElementById('mentionPop').classList.remove('on');
+  renderThread();
+}
+function show(id,active){
+  // 工作台的几种会话都落在同一个 #workbench 视图里，只切会话数据
+  const viewId = (id==='commander'||id==='role'||id==='group') ? 'workbench' : id;
+  document.querySelectorAll('.view').forEach(v=>v.classList.remove('on'));
+  document.getElementById(viewId).classList.add('on');
+  document.querySelectorAll('.demo button').forEach(b=>b.classList.toggle('on',b.dataset.go===(active||id)));
+  document.getElementById('addOverlay').classList.toggle('on',id==='addproj');
+  if(id!=='addproj')closeDrawer();
+}
+
+/* 演示切换 */
+document.querySelectorAll('.demo button').forEach(b=>b.onclick=()=>{
+  const g=b.dataset.go;
+  if(g==='home'){show('home');return}
+  if(g==='addproj'){show('addproj');return}
+  if(g==='commander'){openThread('commander');return}
+  if(g==='role'){openThread('dev');return}
+  if(g==='group'){openThread('group');return}
+});
+renderThread();renderConvBlocks();renderPicked();
+</script>
+</body>
+</html>
