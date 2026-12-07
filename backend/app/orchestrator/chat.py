@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.clock import now_iso
 from app.domain.chat import (
+    GROUP_SESSION_PREFIX,
     KIND_ASSISTANT,
     KIND_SYSTEM,
     KIND_USER,
@@ -58,11 +59,12 @@ class ChatService:
         # 总指挥与角色共用同一套流程，靠 session_type 隔离消息流
         self._session_type = session_type
 
-    def send(self, content: str, *, run_id: str) -> Message:
-        """落一条用户消息并启动后台运行；返回刚写入的消息。"""
+    def send(self, content: str, *, run_id: str, members: list[str] | None = None) -> Message:
+        """落一条用户消息并启动后台运行；群聊把成员写进首条消息，供后续每轮取用。"""
         session = self._store.ensure_session(self._project_id, self._session_type)
+        payload = {"members": members} if members else None
         message = self._store.add_message(
-            session_id=session.id, kind=KIND_USER, content=content, run_id=run_id
+            session_id=session.id, kind=KIND_USER, content=content, run_id=run_id, payload=payload
         )
         self._publish("chat.queued", run_id, {"message_id": message.id, "session_id": session.id})
         thread = threading.Thread(
@@ -96,6 +98,9 @@ class ChatService:
 
             on_event = lambda event: self._forward(run_id, event)
             proposal_id: str | None = None
+            if self._session_type.startswith(GROUP_SESSION_PREFIX):
+                self._run_group(session_id, run_id, messages, resolved)
+                return
             if self._session_type.startswith(ROLE_SESSION_PREFIX):
                 # 角色会话用角色自己的提示词，不能顶着总指挥人格回答。
                 role_id = self._session_type[len(ROLE_SESSION_PREFIX) :]
@@ -156,6 +161,82 @@ class ChatService:
             self._fail(session_id, run_id, exc)
         finally:
             self._on_done(run_id)
+
+    def _run_group(
+        self,
+        session_id: str,
+        run_id: str,
+        messages: list[BaseMessage],
+        resolved: Any,
+    ) -> None:
+        """群聊一轮：总指挥主持 → 每个被点名角色各回一条带署名的正文。
+
+        每条消息单独推 chat.turn，前端逐条追加；最后统一 chat.finished 收尾，
+        这样一轮里多角色回复不会互相覆盖，也不会把 running 提前关掉。
+        """
+        from app.bootstrap.schema import load_framework
+
+        members = self._store.group_members(session_id)
+        framework = load_framework(self._project_dir)
+        members = [rid for rid in members if framework.role(rid) is not None]
+        if not members:
+            raise ChatError("群聊没有有效成员")
+
+        decision = commander.orchestrate_group_turn(
+            resolved, project_dir=self._project_dir, role_ids=members, messages=messages
+        )
+        self._publish(
+            "chat.turn",
+            run_id,
+            self._message_payload(
+                self._store.add_message(
+                    session_id=session_id,
+                    kind=KIND_SYSTEM,
+                    content=f"[总指挥] {decision.host_notice}",
+                    run_id=run_id,
+                    payload={"kind": "group_host"},
+                )
+            ),
+        )
+        for role_id in members:
+            role = framework.role(role_id)
+            role_model = model_config.resolve(
+                self._home,
+                project_model=model_config.read_project_model_field(self._project_dir),
+                role_model=(role.definition.get("model") if role else None) or "inherit",
+            )
+            text = executor.run_dialog(
+                role_model,
+                project_dir=self._project_dir,
+                role_id=role_id,
+                messages=messages,
+                directive=decision.directives.get(role_id, ""),
+                on_event=None,  # 群聊不流式拼接正文，逐条落消息更清晰
+            )
+            message = self._store.add_message(
+                session_id=session_id,
+                kind=KIND_ASSISTANT,
+                content=text or "（这一轮没有输出）",
+                run_id=run_id,
+                payload={"who": role_id, "who_title": role.title if role else role_id},
+            )
+            self._publish("chat.turn", run_id, self._message_payload(message))
+        # 群聊正文已逐条推送，finished 只负责关掉 running，不再追加一条空消息。
+        self._publish(
+            "chat.finished",
+            run_id,
+            {"message_id": None, "text": "", "framework_status": check_framework(self._project_dir)[0]},
+        )
+
+    def _message_payload(self, message: Message) -> dict[str, Any]:
+        """一条落库消息转成事件 payload；群聊逐条推送时复用。"""
+        return {
+            "message_id": str(message.id),
+            "kind": message.kind,
+            "content": message.content,
+            "payload": message.payload,
+            "created_at": message.created_at,
+        }
 
     def _sync_notice(self, notice: str, role_id: str, run_id: str) -> None:
         """把本轮编排的同步提示落到总指挥会话：只给提示，不含角色正文。

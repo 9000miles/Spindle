@@ -38,6 +38,7 @@ export default function SidePanel({
   onOpenRole,
   onEnterRole,
   onEnterRoleById,
+  onEnterGroup,
 }: {
   projectId: string
   open: boolean
@@ -49,6 +50,8 @@ export default function SidePanel({
   onEnterRole: (role: RoleNode) => void
   /** 对话块点击跳转：传角色 id，由上游决定从任务还是组织进入。 */
   onEnterRoleById: (roleId: string) => void
+  /** 群聊对话块点击跳转：传完整 session_type（group:<id>）。 */
+  onEnterGroup: (sessionType: string) => void
 }) {
   const [tab, setTab] = useState<'conversations' | 'tasks' | 'org'>('conversations')
 
@@ -97,6 +100,7 @@ export default function SidePanel({
         <ConversationsPanel
           projectId={projectId}
           onEnterRoleById={onEnterRoleById}
+          onEnterGroup={onEnterGroup}
         />
       ) : tab === 'tasks' ? (
         <TasksPanel
@@ -120,9 +124,11 @@ export default function SidePanel({
 function ConversationsPanel({
   projectId,
   onEnterRoleById,
+  onEnterGroup,
 }: {
   projectId: string
   onEnterRoleById: (roleId: string) => void
+  onEnterGroup: (sessionType: string) => void
 }) {
   const conversations = useAsync<{ conversations: ConversationSummary[] }>(
     () => api.listConversations(projectId),
@@ -138,40 +144,43 @@ function ConversationsPanel({
   const roleThreads = (conversations.data?.conversations ?? []).filter(
     (item) => item.session_type.startsWith('role:'),
   )
+  const groupThreads = (conversations.data?.conversations ?? []).filter(
+    (item) => item.session_type.startsWith('group:'),
+  )
+  const convBlock = (item: ConversationSummary, title: string, rid: string, onClick: () => void, group = false) => (
+    <button key={item.session_type} className="convblock" onClick={onClick} aria-label={`进入${title}对话`}>
+      <span className="top">
+        <b>{title}</b>
+        {group ? <span className="rid">群聊 · 总指挥主持</span> : <span className="rid mono">{rid}</span>}
+      </span>
+      <span className="prev">
+        <em>{item.last_kind === 'user' ? '我：' : `${title}：`}</em>
+        {item.last_content}
+      </span>
+      <span className="foot">
+        <span className="mono">{item.last_at.slice(0, 16).replace('T', ' ')}</span>
+        <span className="go">进入对话 ›</span>
+      </span>
+    </button>
+  )
 
   return (
     <div className="panel-content">
-      <p className="conv-hint">每个角色一个对话块 · 显示最近往来，点击进入完整对话页。群聊会话（总指挥主持）后续加入。</p>
+      <p className="conv-hint">每个角色一个对话块 · @ 多人建群聊（总指挥主持）· 显示最近往来，点击进入。</p>
       <ErrorNote error={conversations.error} />
       <div className="panel-scroll">
         {conversations.loading && !conversations.data ? <p className="empty">载入中…</p> : null}
-        {!conversations.loading && !roleThreads.length ? (
+        {!conversations.loading && !roleThreads.length && !groupThreads.length ? (
           <p className="empty">还没有和任何角色单独聊过。从「组织」页点角色即可开始。</p>
         ) : null}
+        {groupThreads.map((item) => {
+          const gid = item.session_type.slice('group:'.length)
+          return convBlock(item, `群聊 ${gid.slice(0, 6)}`, gid, () => onEnterGroup(item.session_type), true)
+        })}
         {roleThreads.map((item) => {
           const roleId = item.session_type.slice('role:'.length)
           const title = titleById.get(roleId) ?? roleId
-          return (
-            <button
-              key={item.session_type}
-              className="convblock"
-              onClick={() => onEnterRoleById(roleId)}
-              aria-label={`进入${title}对话`}
-            >
-              <span className="top">
-                <b>{title}</b>
-                <span className="rid mono">{roleId}</span>
-              </span>
-              <span className="prev">
-                <em>{item.last_kind === 'user' ? '我：' : `${title}：`}</em>
-                {item.last_content}
-              </span>
-              <span className="foot">
-                <span className="mono">{item.last_at.slice(0, 16).replace('T', ' ')}</span>
-                <span className="go">进入对话 ›</span>
-              </span>
-            </button>
-          )
+          return convBlock(item, title, roleId, () => onEnterRoleById(roleId))
         })}
       </div>
     </div>

@@ -241,6 +241,75 @@ def orchestrate_role_turn(
     return RoleTurnDecision(role_id=role_id, sync_notice=notice, directive=directive)
 
 
+GROUP_ORCHESTRATION_PROMPT = """你是这个项目的总指挥。人正在和一群角色（{roles}）群聊，请你主持这一轮。
+你只做编排，不替角色写正文。严格按下面两行输出，不要加其他任何文字、不要调用工具：
+
+主持：<一两句，说明这轮转给哪些角色、按什么标准回答，给人看的简短提示>
+指示：{directive_hint}
+
+上一轮对话在下面，作为判断依据。"""
+
+
+@dataclass
+class GroupTurnDecision:
+    """一轮群聊的编排结论：主持消息给全群看，每个角色拿自己的指示写回复。"""
+
+    host_notice: str
+    directives: dict[str, str]
+
+
+def _parse_group_orchestration(text: str, role_ids: list[str]) -> GroupTurnDecision:
+    """从主持/指示两行文本里取提示与每个角色的指示；缺项给兜底，不静默丢字。"""
+    host, directive_line = "", ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("主持："):
+            host = line[len("主持：") :].strip()
+        elif line.startswith("指示："):
+            directive_line = line[len("指示：") :].strip()
+    directives: dict[str, str] = {}
+    for chunk in directive_line.split("；"):
+        if "：" in chunk:
+            rid, instruction = chunk.split("：", 1)
+            rid = rid.strip()
+            if rid in role_ids:
+                directives[rid] = instruction.strip()
+    for rid in role_ids:
+        # 没按格式输出时整段当指示，和单角色编排的兜底保持一致，不静默丢字。
+        directives.setdefault(rid, directive_line or text.strip())
+    return GroupTurnDecision(
+        host_notice=host or f"这轮交给 {', '.join(role_ids)} 处理。",
+        directives=directives,
+    )
+
+
+def orchestrate_group_turn(
+    model: ResolvedModel | BaseChatModel,
+    *,
+    project_dir: Path,
+    role_ids: list[str],
+    messages: Sequence[BaseMessage],
+) -> GroupTurnDecision:
+    """每轮群聊先过总指挥：产出主持消息与每个角色的回答指示。
+
+    一次静默模型调用，不挂文件/提案工具；模型不按格式输出时按角色平分指示。
+    """
+    try:
+        framework = load_framework(project_dir)
+    except FrameworkError:
+        framework = None
+    titles = []
+    for rid in role_ids:
+        role = framework.role(rid) if framework else None
+        titles.append(role.title if role else rid)
+    directive_hint = "；".join(f"{rid}：回答什么、注意什么" for rid in role_ids)
+    prompt = GROUP_ORCHESTRATION_PROMPT.format(roles="、".join(titles), directive_hint=directive_hint)
+    chat_model = model if isinstance(model, BaseChatModel) else to_chat_model(model)
+    reply = chat_model.invoke([SystemMessage(content=prompt), *messages])
+    text = reply.content if isinstance(reply.content, str) else str(reply.content)
+    return _parse_group_orchestration(text, role_ids)
+
+
 def _schema() -> dict[str, Any]:
     """框架格式说明。规则来自校验实现，避免模型猜字段名。"""
     return {
@@ -279,8 +348,10 @@ __all__ = [
     "SYSTEM_PROMPT",
     "TurnResult",
     "RoleTurnDecision",
+    "GroupTurnDecision",
     "build_system_prompt",
     "build_tools",
     "orchestrate_role_turn",
+    "orchestrate_group_turn",
     "run_turn",
 ]

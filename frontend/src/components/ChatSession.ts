@@ -29,7 +29,7 @@ function applyTool(current: Live, payload: Record<string, any>): Live {
   return { ...current, tools }
 }
 
-export function useChatSession(projectId: string, sessionType: string) {
+export function useChatSession(projectId: string, sessionType: string, members: string[] = []) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [live, setLive] = useState<Live>(EMPTY)
   const [running, setRunning] = useState(false)
@@ -122,15 +122,28 @@ export function useChatSession(projectId: string, sessionType: string) {
           payload: null,
           created_at: event.created_at,
         })
-      } else if (event.type === 'chat.finished') {
+      } else if (event.type === 'chat.turn') {
+        // 群聊逐条推送：主持消息与各角色回复已各自落库，按 message_id 去重追加。
         append({
           id: String(payload.message_id ?? event.id),
-          kind: 'assistant',
-          content: String(payload.text ?? ''),
+          kind: payload.kind === 'system' ? 'system' : 'assistant',
+          content: String(payload.content ?? ''),
           run_id: event.run_id,
-          payload: payload.proposal_id ? { proposal_id: String(payload.proposal_id) } : null,
-          created_at: event.created_at,
+          payload: (payload.payload as ChatMessage['payload']) ?? null,
+          created_at: String(payload.created_at ?? event.created_at),
         })
+      } else if (event.type === 'chat.finished') {
+        // 群聊正文已由 chat.turn 逐条推送，finished 只关灯，不追加空消息。
+        if (payload.message_id || payload.text) {
+          append({
+            id: String(payload.message_id ?? event.id),
+            kind: 'assistant',
+            content: String(payload.text ?? ''),
+            run_id: event.run_id,
+            payload: payload.proposal_id ? { proposal_id: String(payload.proposal_id) } : null,
+            created_at: event.created_at,
+          })
+        }
         setLive(EMPTY)
         setRunning(false)
       } else if (event.type === 'chat.failed') {
@@ -162,7 +175,7 @@ export function useChatSession(projectId: string, sessionType: string) {
     setRunning(true)
     setLive(EMPTY)
     try {
-      const result = await api.sendMessage(projectId, content, sessionType)
+      const result = await api.sendMessage(projectId, content, sessionType, members)
       runIds.current.add(result.run.id)
       append({
         id: result.message.id,

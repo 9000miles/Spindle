@@ -148,6 +148,22 @@ class ChatStore:
             if message.kind in (KIND_USER, KIND_ASSISTANT)
         ]
 
+    def group_members(self, session_id: str) -> list[str]:
+        """群成员存在首条用户消息的 payload 里；不为每次 @ 单建一张表。"""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT payload FROM messages WHERE session_id = ? AND kind = ? ORDER BY id LIMIT 1",
+                (session_id, KIND_USER),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return []
+        payload = parse_payload(row["payload"])
+        members = payload.get("members")
+        return [item for item in members if isinstance(item, str)] if isinstance(members, list) else []
+
     def summaries(self, project_id: str) -> list[dict[str, Any]]:
         """每个会话取最近一条往来，供总指挥页对话块总览；空会话不占位置。"""
         conn = self._connect()

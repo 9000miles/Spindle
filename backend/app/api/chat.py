@@ -19,6 +19,8 @@ from app.api.deps import get_projects, get_settings
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.config import Settings
 from app.domain.chat import (
+    GROUP_SESSION_PREFIX,
+    ROLE_SESSION_PREFIX,
     SESSION_COMMANDER,
     ChatError,
     new_run_id,
@@ -46,6 +48,8 @@ _settings: Settings | None = None
 
 class SendBody(BaseModel):
     content: str = Field(min_length=1, max_length=40000)
+    # 群聊首次发送带上被 @ 的角色；只取合法成员，重复值去重保序。
+    members: list[str] | None = None
 
 
 def configure(settings: Settings, loop: asyncio.AbstractEventLoop) -> None:
@@ -122,13 +126,26 @@ def _service(
 def _validate_session(project_dir: Path, session_type: str) -> str:
     """角色会话要先确认角色真实存在，避免凭空造出一个对话对象。"""
     session_type = normalize_session_type(session_type)
-    if session_type.startswith("role:"):
+    if session_type.startswith(ROLE_SESSION_PREFIX):
         from app.bootstrap.schema import load_framework
 
-        role_id = session_type[len("role:") :]
+        role_id = session_type[len(ROLE_SESSION_PREFIX) :]
         if load_framework(project_dir).role(role_id) is None:
             raise ChatError(f"角色不存在：{role_id}")
     return session_type
+
+
+def _validate_members(project_dir: Path, session_type: str, members: list[str] | None) -> list[str]:
+    """群聊首次发送必须带合法成员；后续轮次沿用首条消息里存的成员。"""
+    if not session_type.startswith(GROUP_SESSION_PREFIX):
+        return []
+    from app.bootstrap.schema import load_framework
+
+    framework = load_framework(project_dir)
+    valid = [rid for rid in dict.fromkeys(members or []) if framework.role(rid) is not None]
+    if not valid:
+        raise ChatError("群聊至少需要一个有效角色")
+    return valid
 
 
 @router.post("/api/projects/{project_id}/chat", status_code=202)
@@ -142,6 +159,7 @@ def send_message(
     """发一条消息给总指挥或某个角色；同一会话上一轮没跑完时明确拒绝。"""
     project_dir = projects.resolve_dir(project_id)
     session_type = _validate_session(project_dir, session_type)
+    members = _validate_members(project_dir, session_type, body.members)
     content = normalize_content(body.content)
     run_id = new_run_id()
     try:
@@ -150,7 +168,7 @@ def send_message(
         raise ChatError(str(exc)) from exc
 
     try:
-        message = service.send(content, run_id=run_id)
+        message = service.send(content, run_id=run_id, members=members)
     except Exception:
         _active.finish(project_id, run_id, session_type)
         raise

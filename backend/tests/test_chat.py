@@ -8,10 +8,12 @@ import pytest
 
 from app.core.db import init_db
 from app.domain.chat import (
+    GROUP_SESSION_PREFIX,
     KIND_ASSISTANT,
     KIND_SYSTEM,
     KIND_USER,
     ChatError,
+    group_session_type,
     normalize_content,
     normalize_session_type,
     role_session_type,
@@ -147,6 +149,36 @@ def test_messages_are_capped_at_history_limit(store: ChatStore) -> None:
         store.add_message(session_id=session.id, kind=KIND_USER, content=f"m{index}")
     tail = store.messages(session.id, limit=5)
     assert [m.content for m in tail] == ["m7", "m8", "m9", "m10", "m11"]
+
+
+def test_group_session_saves_and_reads_members(store: ChatStore) -> None:
+    """群成员存首条用户消息 payload，后续轮次能取回；空群返回空列表。"""
+    group = store.ensure_session("proj", group_session_type("g1"))
+    assert store.group_members(group.id) == []
+    store.add_message(
+        session_id=group.id,
+        kind=KIND_USER,
+        content="一起聊聊",
+        payload={"members": ["dev", "qa", "dev"]},
+    )
+    assert store.group_members(group.id) == ["dev", "qa", "dev"]
+
+
+def test_group_session_is_isolated(store: ChatStore) -> None:
+    """每个 @ 群是独立会话，互不串消息。"""
+    g1 = store.ensure_session("proj", group_session_type("g1"))
+    g2 = store.ensure_session("proj", group_session_type("g2"))
+    assert g1.id != g2.id
+    store.add_message(session_id=g1.id, kind=KIND_USER, content="群一")
+    assert [m.content for m in store.messages(g1.id)] == ["群一"]
+    assert store.messages(g2.id) == []
+
+
+def test_normalize_session_type_accepts_group() -> None:
+    assert group_session_type("g1") == f"{GROUP_SESSION_PREFIX}g1"
+    assert normalize_session_type("group:g1") == "group:g1"
+    with pytest.raises(ChatError):
+        normalize_session_type("group:")
 
 
 def test_normalize_content_rejects_blank() -> None:

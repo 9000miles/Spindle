@@ -115,8 +115,10 @@ function MessageRow({ message }: { message: ChatMessage }) {
     )
   }
   const failed = message.payload?.error
+  const who = message.payload?.who_title ?? message.payload?.who
   return (
     <div className={failed ? 'msg msg-assistant failed' : 'msg msg-assistant'}>
+      {who ? <div className="label msg-who">{who}</div> : null}
       <div className="msg-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div>
       {message.payload?.proposal_id ? (
         <p className="msg-proposal">

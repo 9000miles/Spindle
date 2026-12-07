@@ -35,6 +35,8 @@
   border-left: 1px solid var(--line);
 }
 .msg-assistant.failed { border-left-color: var(--bad); }
+/* 群聊里每条回复都要标出是谁说的——没有名字分不清多个角色。 */
+.msg-who { color: var(--accent-deep); font-size: 11px; }
 .msg-user {
   align-self: flex-end;
   align-items: flex-end;

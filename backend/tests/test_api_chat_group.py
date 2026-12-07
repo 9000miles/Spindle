@@ -1,0 +1,69 @@
+"""群聊 API 冒烟：成员校验与会话隔离（不触发真实模型调用）。"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.config import Settings
+from app.main import create_app
+
+
+@pytest.fixture()
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    app = create_app(Settings(home=tmp_path / "workspace"))
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        yield client
+
+
+def _register_with_framework(client: TestClient, tmp_path: Path) -> str:
+    project = tmp_path / "proj"
+    spindle = project / ".spindle"
+    (spindle / "roles" / "lead").mkdir(parents=True)
+    (spindle / "roles" / "dev").mkdir()
+    (spindle / "project.yaml").write_text(
+        "spindle_version: 1\nid: proj\nname: Demo\n", encoding="utf-8"
+    )
+    (spindle / "organization.yaml").write_text(
+        "version: 1\nroot: lead\nroles:\n"
+        "  - id: lead\n    reports_to: null\n    title: 总指挥\n"
+        "  - id: dev\n    reports_to: lead\n    title: 开发\n",
+        encoding="utf-8",
+    )
+    for role_id, role_type in (("lead", "commander"), ("dev", "executor")):
+        (spindle / "roles" / role_id / "role.yaml").write_text(
+            f"id: {role_id}\nname: {role_id}\ntype: {role_type}\nmission: 工作\n"
+            f"boundaries:\n  write: [.spindle/roles/{role_id}/MEMORY.md]\n",
+            encoding="utf-8",
+        )
+    created = client.post("/api/projects/attach", json={"path": str(project), "name": "Demo"})
+    return created.json()["id"]
+
+
+def test_group_chat_requires_members(client: TestClient, tmp_path: Path) -> None:
+    pid = _register_with_framework(client, tmp_path)
+    response = client.post(
+        f"/api/projects/{pid}/chat",
+        params={"session_type": "group:g1"},
+        json={"content": "一起聊聊"},
+    )
+    assert response.status_code == 400
+
+
+def test_group_chat_rejects_unknown_role(client: TestClient, tmp_path: Path) -> None:
+    pid = _register_with_framework(client, tmp_path)
+    response = client.post(
+        f"/api/projects/{pid}/chat",
+        params={"session_type": "group:g1"},
+        json={"content": "一起聊聊", "members": ["not-a-role"]},
+    )
+    assert response.status_code == 400
+
+
+def test_group_messages_endpoint_is_isolated(client: TestClient, tmp_path: Path) -> None:
+    pid = _register_with_framework(client, tmp_path)
+    assert client.get(f"/api/projects/{pid}/messages", params={"session_type": "group:g1"}).status_code == 200
+    assert client.get(f"/api/projects/{pid}/chat", params={"session_type": "group:g1"}).status_code == 200

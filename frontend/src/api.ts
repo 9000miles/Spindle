@@ -132,7 +132,14 @@ export interface ChatMessage {
   kind: MessageKind
   content: string
   run_id: string | null
-  payload: { proposal_id?: string; error?: string } | null
+  /** who/who_title 供群聊逐条回复显示角色名；kind 标记主持消息。 */
+  payload: {
+    proposal_id?: string
+    error?: string
+    who?: string
+    who_title?: string
+    kind?: string
+  } | null
   created_at: string
 }
 
@@ -301,10 +308,15 @@ export const api = {
       `/api/projects/${projectId}/conversations`,
     ),
 
-  sendMessage: (projectId: string, content: string, sessionType?: string) =>
+  sendMessage: (
+    projectId: string,
+    content: string,
+    sessionType?: string,
+    members?: string[],
+  ) =>
     request<{ run: ChatRun; message: { id: string; kind: MessageKind; content: string } }>(
       `/api/projects/${projectId}/chat${sessionType ? `?session_type=${encodeURIComponent(sessionType)}` : ''}`,
-      { method: 'POST', ...json({ content }) },
+      { method: 'POST', ...json(members?.length ? { content, members } : { content }) },
     ),
 
   /** 事件流地址；浏览器自带断线重连，游标走标准 Last-Event-ID 头。 */

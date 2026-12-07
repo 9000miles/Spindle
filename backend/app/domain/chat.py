@@ -13,6 +13,7 @@ from typing import Any
 
 SESSION_COMMANDER = "commander"
 ROLE_SESSION_PREFIX = "role:"
+GROUP_SESSION_PREFIX = "group:"
 
 KIND_USER = "user"
 KIND_ASSISTANT = "assistant"
@@ -60,13 +61,27 @@ def role_session_type(role_id: str) -> str:
     return f"{ROLE_SESSION_PREFIX}{role_id}"
 
 
+def group_session_type(group_id: str) -> str:
+    """群聊会话的 session type；每次 @ 点名建一个新群。"""
+    return f"{GROUP_SESSION_PREFIX}{group_id}"
+
+
+def group_id_from_session(session_type: str) -> str:
+    """从群聊 session type 取群 id；非群聊调用是编程错误。"""
+    return session_type[len(GROUP_SESSION_PREFIX) :]
+
+
 def normalize_session_type(session_type: str | None) -> str:
-    """API 入参归一化；空值按总指挥，角色会话要求带合法角色 id。"""
+    """API 入参归一化；空值按总指挥，角色/群聊会话要求带合法 id。"""
     value = str(session_type or "").strip()
     if not value:
         return SESSION_COMMANDER
-    if value.startswith(ROLE_SESSION_PREFIX) and not value[len(ROLE_SESSION_PREFIX) :].strip():
-        raise ChatError("角色会话缺少角色 id")
+    for prefix, label in (
+        (ROLE_SESSION_PREFIX, "角色"),
+        (GROUP_SESSION_PREFIX, "群聊"),
+    ):
+        if value.startswith(prefix) and not value[len(prefix) :].strip():
+            raise ChatError(f"{label}会话缺少 id")
     return value
 
 

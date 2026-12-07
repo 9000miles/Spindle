@@ -353,3 +353,35 @@ def test_orchestrate_role_turn_captures_notice_and_directive(tmp_path: Path) -> 
     )
     assert fallback.sync_notice  # 没按格式也有同步提示
     assert fallback.directive == "让 writer 回答"
+
+
+def test_orchestrate_group_turn_splits_directives_per_role(tmp_path: Path) -> None:
+    """群聊编排解析主持消息与每个角色的指示；缺项用兜底不静默丢。"""
+    from app.runtime.commander import orchestrate_group_turn
+
+    decision = orchestrate_group_turn(
+        ScriptedChat(
+            replies=[
+                say(
+                    "主持：这轮让开发和质检从各自角度回答。\n"
+                    "指示：dev：说明实现思路；qa：说明怎么验收"
+                )
+            ]
+        ),
+        project_dir=tmp_path,  # 无框架：标题退回 role_id
+        role_ids=["dev", "qa"],
+        messages=[HumanMessage(content="这个需求怎么处理？")],
+    )
+    assert decision.host_notice == "这轮让开发和质检从各自角度回答。"
+    assert decision.directives["dev"] == "说明实现思路"
+    assert decision.directives["qa"] == "说明怎么验收"
+
+    fallback = orchestrate_group_turn(
+        ScriptedChat(replies=[say("一起回答")]),
+        project_dir=tmp_path,
+        role_ids=["dev", "qa"],
+        messages=[HumanMessage(content="这个需求怎么处理？")],
+    )
+    assert fallback.host_notice
+    assert fallback.directives["dev"] == "一起回答"
+    assert fallback.directives["qa"] == "一起回答"
