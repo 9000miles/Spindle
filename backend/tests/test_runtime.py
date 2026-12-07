@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_core.messages import HumanMessage
 
 from app.models.config import ResolvedModel
 from app.runtime import agent
-from app.runtime import bootstrap as boot
+from app.runtime import commander
 from fake_model import ScriptedChat, say, tool_call
 
 MODEL = ResolvedModel(
@@ -29,7 +30,7 @@ def _run(tmp_path: Path, replies: list[Any], **kwargs: Any) -> agent.AgentRun:
         ScriptedChat(replies=replies),
         project_dir=_project(tmp_path),
         system_prompt="你是测试角色",
-        user_message="开始",
+        messages=[HumanMessage(content="开始")],
         **kwargs,
     )
 
@@ -41,6 +42,23 @@ def test_run_returns_final_text(tmp_path: Path) -> None:
     assert "run.started" in kinds
     assert "message.delta" in kinds
     assert kinds[-1] == "run.finished"
+
+
+def test_run_accepts_history(tmp_path: Path) -> None:
+    """多轮对话要把历史一起喂给模型，否则总指挥会失忆。"""
+    from langchain_core.messages import AIMessage
+
+    result = agent.run(
+        ScriptedChat(replies=[say("记得")]),
+        project_dir=_project(tmp_path),
+        system_prompt="你是测试角色",
+        messages=[
+            HumanMessage(content="我叫小明"),
+            AIMessage(content="记住了"),
+            HumanMessage(content="我叫什么"),
+        ],
+    )
+    assert result.final_text == "记得"
 
 
 def test_run_executes_read_tool_and_reports_result(tmp_path: Path) -> None:
@@ -87,14 +105,15 @@ def test_event_sink_receives_events(tmp_path: Path) -> None:
     assert any(e["kind"] == "run.finished" for e in seen)
 
 
-def test_bootstrap_records_proposal(tmp_path: Path) -> None:
+def test_commander_records_proposal(tmp_path: Path) -> None:
+    """总指挥的提案工具要把提案 id 带回结果，对话页据此显示链接。"""
     created: list[tuple] = []
 
     def propose(type_: str, files: list, reason: str) -> str:
         created.append((type_, files, reason))
         return "prop_1"
 
-    result = boot.run_bootstrap(
+    result = commander.run_turn(
         ScriptedChat(
             replies=[
                 tool_call("c1", "read_framework_schema"),
@@ -108,28 +127,26 @@ def test_bootstrap_records_proposal(tmp_path: Path) -> None:
                 say("设计好了"),
             ]
         ),
-        _project(tmp_path),
-        project_name="Demo",
+        project_dir=_project(tmp_path),
+        messages=[HumanMessage(content="设计组织")],
         propose=propose,
     )
     assert result.proposal_id == "prop_1"
-    assert result.text == "设计好了"
+    assert result.final_text == "设计好了"
     assert created[0][0] == "framework_create"
     assert created[0][2] == "需要一个执行者"
 
 
-def test_bootstrap_rejects_empty_files(tmp_path: Path) -> None:
-    result = boot.run_bootstrap(
+def test_commander_rejects_empty_files(tmp_path: Path) -> None:
+    result = commander.run_turn(
         ScriptedChat(
             replies=[
-                tool_call(
-                    "c1", "propose_change", type="framework_create", reason="r", files=[]
-                ),
+                tool_call("c1", "propose_change", type="framework_create", reason="r", files=[]),
                 say("我改一下"),
             ]
         ),
-        _project(tmp_path),
-        project_name="D",
+        project_dir=_project(tmp_path),
+        messages=[HumanMessage(content="设计组织")],
         propose=lambda *a: "x",
     )
     assert result.proposal_id is None
@@ -137,8 +154,8 @@ def test_bootstrap_rejects_empty_files(tmp_path: Path) -> None:
     assert "files 必须是非空数组" in results[0]["result"]
 
 
-def test_bootstrap_rejects_missing_reason(tmp_path: Path) -> None:
-    result = boot.run_bootstrap(
+def test_commander_rejects_missing_reason(tmp_path: Path) -> None:
+    result = commander.run_turn(
         ScriptedChat(
             replies=[
                 tool_call(
@@ -151,8 +168,8 @@ def test_bootstrap_rejects_missing_reason(tmp_path: Path) -> None:
                 say("好"),
             ]
         ),
-        _project(tmp_path),
-        project_name="D",
+        project_dir=_project(tmp_path),
+        messages=[HumanMessage(content="设计组织")],
         propose=lambda *a: "x",
     )
     assert result.proposal_id is None
@@ -160,7 +177,14 @@ def test_bootstrap_rejects_missing_reason(tmp_path: Path) -> None:
     assert "提案理由" in results[0]["result"]
 
 
+def test_system_prompt_reports_framework_status(tmp_path: Path) -> None:
+    """框架状态要写进提示词，省掉一次工具往返。"""
+    prompt = commander.build_system_prompt(_project(tmp_path))
+    assert "missing" in prompt
+    assert "read_framework_schema" in prompt
+
+
 def test_schema_lists_required_rules() -> None:
-    schema = boot._schema()
+    schema = commander._schema()
     assert ".spindle/organization.yaml" in schema["files"]
     assert any("只有一个根角色" in rule for rule in schema["rules"])

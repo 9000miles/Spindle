@@ -1,0 +1,160 @@
+"""总指挥运行时：对话与 bootstrap 共用同一套提示词与工具。
+
+合并的理由：产品上「对话是主入口」，组织创建也要在对话里完成。如果 bootstrap
+另起一套提示词与工具，用户在对话里说「帮我设计组织」就无工具可用，只能被指去
+点按钮，与定位矛盾。所以这里只定义一次总指挥，两种入口都走它。
+
+边界：总指挥能读项目、能提交提案，但写不进磁盘——写入一律等人批准。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import BaseMessage
+from langchain_core.tools import BaseTool, tool
+
+from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
+from app.models.config import ResolvedModel
+from app.runtime import agent
+
+# 提案回调：由编排层注入，运行时本身不碰数据库
+ProposeFn = Any
+
+SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent），是人与这个项目之间唯一的接口。
+
+你可以做这些事：
+1. 用 ls / read_file / glob / grep 查看项目里真实有什么。项目根就是 /。
+2. 用 read_framework_schema 查看角色框架文件的格式与校验规则。
+3. 用 propose_change 提交框架变更提案，人确认后才会真正写入磁盘。
+
+当前框架状态：{status}{issues}
+
+行为要求：
+- 先看项目再下结论，不要凭空假设项目内容。
+- 框架还没有或校验不过时，先为它设计一套组织：贴合这个项目实际的工作，角色数量以够用为准，不为齐全而堆角色。
+- 框架已存在时，正常回答问题；人要求调整组织时，用 propose_change 提交 role_create / role_update / organization_update 提案。
+- 只提交 .spindle/ 下的文件：project.yaml、organization.yaml、roles/<id>/role.yaml。
+- 每个角色必须有 boundaries.write，且只能写自己的 .spindle/roles/<id>/MEMORY.md。
+- 提交提案后，用一两句话说明改了什么、为什么，然后结束。
+- 回答简短直接，不要复述你已经做过的工具调用。
+"""
+
+
+def build_system_prompt(project_dir: Path) -> str:
+    """把框架现状写进提示词，省掉一次工具往返。"""
+    status, errors = check_framework(project_dir)
+    issues = ""
+    if status != FRAMEWORK_VALID and errors:
+        issues = "，问题：" + "；".join(errors[:5])
+    return SYSTEM_PROMPT.format(status=status, issues=issues)
+
+
+def build_tools(propose: ProposeFn) -> list[BaseTool]:
+    """总指挥的工具集：只读文件 + 读格式 + 提交提案。"""
+
+    @tool
+    def read_framework_schema() -> dict[str, Any]:
+        """读取 .spindle 框架文件的格式与校验规则。"""
+        return _schema()
+
+    @tool
+    def propose_change(type: str, reason: str, files: list[dict[str, str]]) -> dict[str, Any]:
+        """提交框架变更提案，人确认后由系统写入磁盘。
+
+        Args:
+            type: 首次创建用 framework_create，修复用 framework_repair，
+                  加角色用 role_create，改角色用 role_update，调汇报关系用 organization_update
+            reason: 为什么这样改，给人看
+            files: 要写入的文件，每项含 path 与 content
+        """
+        text = str(reason or "").strip()
+        if not files:
+            return {"error": "files 必须是非空数组"}
+        if not text:
+            return {"error": "必须写明提案理由"}
+        proposal_id = propose(str(type or "framework_create"), files, text)
+        return {"proposal_id": proposal_id, "status": "pending", "note": "提案已入库，等人确认"}
+
+    return [read_framework_schema, propose_change]
+
+
+def run_turn(
+    model: ResolvedModel | BaseChatModel,
+    *,
+    project_dir: Path,
+    messages: Sequence[BaseMessage],
+    propose: ProposeFn,
+    on_event: agent.EventSink | None = None,
+) -> "TurnResult":
+    """跑一轮总指挥；messages 是完整对话历史。"""
+    created: dict[str, str] = {}
+
+    def record(type_: str, files: list[dict[str, str]], reason: str) -> str:
+        proposal_id = propose(type_, files, reason)
+        created["id"] = proposal_id
+        return proposal_id
+
+    result = agent.run(
+        model,
+        project_dir=project_dir,
+        system_prompt=build_system_prompt(project_dir),
+        messages=messages,
+        tools=build_tools(record),
+        on_event=on_event,
+    )
+    return TurnResult(
+        final_text=result.final_text,
+        proposal_id=created.get("id"),
+        events=result.events,
+    )
+
+
+@dataclass
+class TurnResult:
+    """一轮的结论：正文与（可能有的）提案 id。"""
+
+    final_text: str
+    proposal_id: str | None = None
+    events: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _schema() -> dict[str, Any]:
+    """框架格式说明。规则来自校验实现，避免模型猜字段名。"""
+    return {
+        "files": {
+            ".spindle/project.yaml": {
+                "spindle_version": 1,
+                "id": "项目 id，需与登记一致",
+                "name": "项目名",
+                "model": "inherit 或 {provider, model}",
+            },
+            ".spindle/organization.yaml": {
+                "version": 1,
+                "root": "根角色 id，必须与唯一没有 reports_to 的角色一致",
+                "roles": [{"id": "角色 id", "reports_to": "上级 id，根为 null", "title": "显示名"}],
+            },
+            ".spindle/roles/<id>/role.yaml": {
+                "id": "必须等于目录名与组织树中的 id",
+                "name": "角色名",
+                "type": "commander / executor / checker",
+                "mission": "这个角色负责什么",
+                "responsibilities": ["职责列表"],
+                "boundaries": {"read": ["可读路径"], "write": ["只能写自己的 MEMORY.md"]},
+            },
+        },
+        "rules": [
+            "organization.yaml 必须只有一个根角色",
+            "所有 reports_to 必须指向已登记的角色，且不能成环",
+            "roles/<id>/role.yaml 的 id 必须与目录名、组织树一致",
+            "role.yaml 里不能写 reports_to / subordinates / parent",
+            "boundaries.write 只能是 .spindle/roles/<id>/MEMORY.md，不能是绝对路径或含 ..",
+        ],
+    }
+
+
+__all__ = ["SYSTEM_PROMPT", "TurnResult", "build_system_prompt", "build_tools", "run_turn"]

@@ -1,0 +1,89 @@
+"""对话存储与领域模型测试：会话唯一、消息追加、历史转模型消息。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from app.core.db import init_db
+from app.domain.chat import KIND_ASSISTANT, KIND_SYSTEM, KIND_USER, ChatError, normalize_content
+from app.storage.chat import ChatStore
+
+
+@pytest.fixture()
+def store(tmp_path: Path) -> ChatStore:
+    db = tmp_path / "state.db"
+    init_db(db).close()
+    return ChatStore(db)
+
+
+def test_ensure_session_is_idempotent(store: ChatStore) -> None:
+    """同一项目只应有一个总指挥会话，重复取不能建出第二条。"""
+    first = store.ensure_session("proj")
+    second = store.ensure_session("proj")
+    assert first.id == second.id
+
+
+def test_sessions_are_isolated_per_project(store: ChatStore) -> None:
+    assert store.ensure_session("a").id != store.ensure_session("b").id
+
+
+def test_messages_are_appended_in_order(store: ChatStore) -> None:
+    session = store.ensure_session("proj")
+    store.add_message(session_id=session.id, kind=KIND_USER, content="第一句")
+    store.add_message(session_id=session.id, kind=KIND_ASSISTANT, content="第二句")
+    assert [m.content for m in store.messages(session.id)] == ["第一句", "第二句"]
+
+
+def test_history_for_llm_skips_system_messages(store: ChatStore) -> None:
+    """系统消息只是给人看的分隔，塞进上下文会污染模型。"""
+    session = store.ensure_session("proj")
+    store.add_message(session_id=session.id, kind=KIND_USER, content="问")
+    store.add_message(session_id=session.id, kind=KIND_SYSTEM, content="—— 系统提示 ——")
+    store.add_message(session_id=session.id, kind=KIND_ASSISTANT, content="答")
+    history = store.history_for_llm(session.id)
+    assert history == [
+        {"role": "user", "content": "问"},
+        {"role": "assistant", "content": "答"},
+    ]
+
+
+def test_add_message_rejects_unknown_kind(store: ChatStore) -> None:
+    session = store.ensure_session("proj")
+    with pytest.raises(ChatError):
+        store.add_message(session_id=session.id, kind="tool", content="x")
+
+
+def test_payload_round_trips(store: ChatStore) -> None:
+    session = store.ensure_session("proj")
+    store.add_message(
+        session_id=session.id, kind=KIND_ASSISTANT, content="好了", payload={"proposal_id": "p1"}
+    )
+    assert store.messages(session.id)[0].payload == {"proposal_id": "p1"}
+
+
+def test_get_session_returns_none_when_absent(store: ChatStore) -> None:
+    """只查不建：没发过消息的项目不该凭空多出一个会话。"""
+    assert store.get_session("nothing") is None
+
+
+def test_messages_are_capped_at_history_limit(store: ChatStore) -> None:
+    """超长会话只取尾部，避免一次把几千条历史塞进上下文。"""
+    session = store.ensure_session("proj")
+    for index in range(12):
+        store.add_message(session_id=session.id, kind=KIND_USER, content=f"m{index}")
+    tail = store.messages(session.id, limit=5)
+    assert [m.content for m in tail] == ["m7", "m8", "m9", "m10", "m11"]
+
+
+def test_normalize_content_rejects_blank() -> None:
+    with pytest.raises(ChatError):
+        normalize_content("   ")
+
+
+def test_normalize_content_truncates_long_text() -> None:
+    """超长内容截断时要留标记，不能静默丢字。"""
+    text = normalize_content("x" * 50000)
+    assert len(text) < 50000
+    assert text.endswith("（内容过长已截断）")

@@ -1,7 +1,8 @@
-/** 路由表。对话页（项目首页）最后做，先接项目列表与打开目录。 */
+/** 路由表。项目首页即总指挥对话，其余页面是「看清状态」与「做决定」的地方。 */
 import { Navigate, Route, Routes } from 'react-router-dom'
 import ProjectsPage from './pages/ProjectsPage'
 import ProjectLayout from './pages/ProjectLayout'
+import ChatPage from './pages/ChatPage'
 import OrganizationPage from './pages/OrganizationPage'
 import RolePage from './pages/RolePage'
 import ProjectSettingsPage from './pages/ProjectSettingsPage'
@@ -18,7 +19,7 @@ export default function App() {
       <Route path="/open" element={<OpenDirectoryPage />} />
       <Route path="/settings" element={<SettingsPage />} />
       <Route path="/projects/:projectId" element={<ProjectLayout />}>
-        <Route index element={<PlaceholderPage title="对话" milestone="M0 收尾" />} />
+        <Route index element={<ChatPage />} />
         <Route path="organization" element={<OrganizationPage />} />
         <Route path="roles/:roleId" element={<RolePage />} />
         <Route path="tasks" element={<PlaceholderPage title="任务" milestone="M1" />} />

@@ -1,0 +1,231 @@
+"""对话接口：发消息、取历史、订阅事件流。
+
+发消息立刻返回 202，运行在后台线程；前端靠 SSE 跟进度，刷新页面用历史接口补齐。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.api.deps import get_projects, get_settings
+from app.core.config import Settings
+from app.domain.chat import ChatError, new_run_id, normalize_content
+from app.domain.project_service import ProjectService
+from app.orchestrator.chat import ChatService
+from app.orchestrator.proposals import ProposalService
+from app.orchestrator.runs import ActiveRuns, RunBusy
+from app.storage.chat import ChatStore
+from app.storage.events import EventStore
+from app.storage.proposals import ProposalStore
+
+router = APIRouter(tags=["chat"])
+
+# 进程级：进行中的对话、事件订阅者，以及后台线程需要的循环与配置
+_active = ActiveRuns()
+_subscribers: dict[str, set[asyncio.Queue]] = {}
+_loop: asyncio.AbstractEventLoop | None = None
+_settings: Settings | None = None
+
+
+class SendBody(BaseModel):
+    content: str = Field(min_length=1, max_length=40000)
+
+
+def configure(settings: Settings, loop: asyncio.AbstractEventLoop) -> None:
+    """应用启动时注入配置与主事件循环。
+
+    后台线程不在请求上下文里，拿不到依赖注入，必须在这里记住这两样。
+    """
+    global _loop, _settings
+    _loop = loop
+    _settings = settings
+
+
+def publish(project_id: str, type_: str, run_id: str, payload: dict[str, Any]) -> None:
+    """后台线程调用：先落库再唤醒订阅者，保证轮询到终态时事件一定可重放。"""
+    if _settings is None:  # pragma: no cover - configure 一定先于发消息
+        raise RuntimeError("对话模块尚未初始化")
+    event = EventStore(_settings.state_db).append(
+        project_id=project_id, type=type_, run_id=run_id, payload=payload
+    )
+    if _loop is None:
+        return
+    _loop.call_soon_threadsafe(_broadcast, project_id, event)
+
+
+def _broadcast(project_id: str, event: dict[str, Any]) -> None:
+    for queue in list(_subscribers.get(project_id, ())):
+        queue.put_nowait(event)
+
+
+def _event_store(settings: Settings = Depends(get_settings)) -> EventStore:
+    return EventStore(settings.state_db)
+
+
+def _service(
+    project_id: str,
+    settings: Settings = Depends(get_settings),
+    projects: ProjectService = Depends(get_projects),
+) -> ChatService:
+    project_dir = projects.resolve_dir(project_id)
+
+    def publish_for(type_: str, run_id: str, payload: dict[str, Any]) -> None:
+        publish(project_id, type_, run_id, payload)
+
+    def done_for(run_id: str) -> None:
+        _active.finish(project_id, run_id)
+
+    return ChatService(
+        store=ChatStore(settings.state_db),
+        home=settings.home,
+        project_id=project_id,
+        project_dir=project_dir,
+        proposals=ProposalService(ProposalStore(settings.state_db), project_dir),
+        publish=publish_for,
+        on_done=done_for,
+    )
+
+
+@router.post("/api/projects/{project_id}/chat", status_code=202)
+def send_message(
+    project_id: str,
+    body: SendBody,
+    projects: ProjectService = Depends(get_projects),
+    service: ChatService = Depends(_service),
+) -> dict:
+    """发一条消息给总指挥；同一项目上一轮没跑完时明确拒绝。"""
+    projects.resolve_dir(project_id)
+    content = normalize_content(body.content)
+    run_id = new_run_id()
+    try:
+        _active.start(project_id, run_id)
+    except RunBusy as exc:
+        raise ChatError(str(exc)) from exc
+
+    try:
+        message = service.send(content, run_id=run_id)
+    except Exception:
+        _active.finish(project_id, run_id)
+        raise
+    return {
+        "run": {"id": run_id, "status": "running"},
+        "message": {
+            "id": str(message.id),
+            "kind": message.kind,
+            "content": message.content,
+            "created_at": message.created_at,
+        },
+    }
+
+
+@router.get("/api/projects/{project_id}/chat")
+def current_run(project_id: str, projects: ProjectService = Depends(get_projects)) -> dict:
+    """当前是否有正在跑的对话；刷新页面时据此决定是否继续等。"""
+    projects.get(project_id)
+    run_id = _active.current(project_id)
+    return {"run": {"id": run_id, "status": "running"} if run_id else None}
+
+
+@router.get("/api/projects/{project_id}/messages")
+def list_messages(
+    project_id: str,
+    projects: ProjectService = Depends(get_projects),
+    service: ChatService = Depends(_service),
+    events: EventStore = Depends(_event_store),
+) -> dict:
+    """会话历史；会话在首次发消息时才有，没有就返回空列表。
+
+    同时返回事件游标：前端据此接上事件流，才不会把历史事件当成正在发生。
+    """
+    projects.get(project_id)
+    session = service.session()
+    return {
+        "session_id": session.id if session else None,
+        "cursor": events.latest_id(project_id),
+        "messages": [
+            {
+                "id": str(item.id),
+                "kind": item.kind,
+                "content": item.content,
+                "run_id": item.run_id,
+                "payload": item.payload,
+                "created_at": item.created_at,
+            }
+            for item in (service.history() if session else [])
+        ],
+    }
+
+
+@router.get("/api/projects/{project_id}/events/stream")
+async def stream_events(
+    project_id: str,
+    request: Request,
+    after: int = 0,
+    run_id: str | None = None,
+    projects: ProjectService = Depends(get_projects),
+    events: EventStore = Depends(_event_store),
+) -> StreamingResponse:
+    """SSE 事件流：先回放游标之后的存量事件，再推送新事件。
+
+    游标优先取标准头 Last-Event-ID（浏览器重连会自动带），其次取 ?after=。
+    刻意不做 15 分钟上限：本地单用户，断了重连即可。
+    """
+    projects.get(project_id)
+    last_event_id = request.headers.get("last-event-id")
+    start = after
+    if last_event_id and last_event_id.isdigit():
+        start = max(start, int(last_event_id))
+    queue: asyncio.Queue = asyncio.Queue()
+    _subscribers.setdefault(project_id, set()).add(queue)
+
+    async def frames() -> AsyncIterator[str]:
+        last = start
+        try:
+            for event in events.after(project_id, start):
+                last = event["id"]
+                yield _frame(event)
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                if event["id"] <= last:
+                    continue
+                last = event["id"]
+                yield _frame(event)
+                if run_id and event.get("run_id") == run_id and event["type"] in (
+                    "chat.finished",
+                    "chat.failed",
+                ):
+                    break
+        finally:
+            subscribers = _subscribers.get(project_id)
+            if subscribers is not None:
+                subscribers.discard(queue)
+                if not subscribers:
+                    _subscribers.pop(project_id, None)
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _frame(event: dict[str, Any]) -> str:
+    """帧里只放 id 与 data，事件类型在 JSON 里，前端统一走 onmessage。"""
+    data = json.dumps(event, ensure_ascii=False)
+    return f"id: {event['id']}\ndata: {data}\n\n"
+
+
+__all__ = ["configure", "publish", "router"]

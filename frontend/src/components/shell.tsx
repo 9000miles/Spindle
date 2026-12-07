@@ -6,9 +6,12 @@ import './shell.css'
 export function Shell({
   children,
   projectId,
+  flush,
 }: {
   children: ReactNode
   projectId?: string
+  /** 整屏页面（如对话）自己管滚动与内边距，外壳不再加 padding。 */
+  flush?: boolean
 }) {
   const base = projectId ? `/projects/${projectId}` : ''
   const items = projectId
@@ -45,7 +48,7 @@ export function Shell({
           </NavLink>
         </div>
       </aside>
-      <main className="canvas">{children}</main>
+      <main className={flush ? 'canvas canvas-flush' : 'canvas'}>{children}</main>
     </div>
   )
 }

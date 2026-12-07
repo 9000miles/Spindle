@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
@@ -78,12 +78,12 @@ def run(
     *,
     project_dir: Path,
     system_prompt: str,
-    user_message: str,
+    messages: Sequence[BaseMessage],
     tools: Sequence[BaseTool] = (),
     max_steps: int = MAX_STEPS,
     on_event: EventSink | None = None,
 ) -> AgentRun:
-    """跑一轮；事件边跑边推给 on_event，最终文本随结果返回。"""
+    """跑一轮；messages 是完整对话历史，事件边跑边推给 on_event。"""
     agent = build_agent(
         model, project_dir=project_dir, system_prompt=system_prompt, tools=tools, max_steps=max_steps
     )
@@ -99,7 +99,7 @@ def run(
     config = {"recursion_limit": max_steps * 2 + 1}
     try:
         for mode, payload in agent.stream(
-            {"messages": [HumanMessage(content=user_message)]},
+            {"messages": list(messages)},
             config=config,
             stream_mode=["messages", "updates"],
         ):

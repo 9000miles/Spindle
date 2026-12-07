@@ -1,0 +1,82 @@
+"""会话与消息：总指挥对话的领域模型。
+
+会话每项目唯一（type=commander）；消息是对话真相源，LLM 上下文由它重建，
+不依赖框架的 checkpointer——换实现时对话历史不会丢。
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from dataclasses import dataclass, field
+from typing import Any
+
+SESSION_COMMANDER = "commander"
+
+KIND_USER = "user"
+KIND_ASSISTANT = "assistant"
+KIND_SYSTEM = "system"
+
+MESSAGE_KINDS = (KIND_USER, KIND_ASSISTANT, KIND_SYSTEM)
+
+# 单条消息最多存多少字；超出截断，避免一条巨型输出把库撑大
+CONTENT_LIMIT = 40000
+
+
+class ChatError(ValueError):
+    """对话相关的用户可见错误。"""
+
+
+@dataclass(frozen=True)
+class Session:
+    id: str
+    project_id: str
+    type: str
+    status: str
+    created_at: str
+    last_active_at: str
+
+
+@dataclass(frozen=True)
+class Message:
+    """一条消息；payload 存结构化附加信息（工具调用、提案 id 等）。"""
+
+    id: int
+    session_id: str
+    kind: str
+    content: str
+    run_id: str | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
+    created_at: str = ""
+
+    def to_llm(self) -> dict[str, str]:
+        """转成模型消息；系统消息不进上下文，它只是给人看的分隔。"""
+        return {"role": "user" if self.kind == KIND_USER else "assistant", "content": self.content}
+
+
+def new_session_id() -> str:
+    return f"sess_{secrets.token_hex(6)}"
+
+
+def new_run_id() -> str:
+    return f"chat_{secrets.token_hex(8)}"
+
+
+def normalize_content(text: str) -> str:
+    """空消息没有意义；超长内容截断并标注，避免静默丢字。"""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise ChatError("消息内容不能为空")
+    if len(cleaned) > CONTENT_LIMIT:
+        return cleaned[:CONTENT_LIMIT] + "\n\n…（内容过长已截断）"
+    return cleaned
+
+
+def parse_payload(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}

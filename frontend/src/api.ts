@@ -99,6 +99,38 @@ export interface ModelTestResult {
   has_key?: boolean
 }
 
+export type MessageKind = 'user' | 'assistant' | 'system'
+
+export interface ChatMessage {
+  id: string
+  kind: MessageKind
+  content: string
+  run_id: string | null
+  payload: { proposal_id?: string; error?: string } | null
+  created_at: string
+}
+
+export interface ChatHistory {
+  session_id: string | null
+  /** 事件游标：接事件流时用它，避免把历史事件当成正在发生。 */
+  cursor: number
+  messages: ChatMessage[]
+}
+
+export interface ChatRun {
+  id: string
+  status: string
+}
+
+export interface ChatEvent {
+  id: number
+  type: string
+  project_id: string
+  run_id: string | null
+  payload: Record<string, any>
+  created_at: string
+}
+
 /** 后端返回的错误体：detail 一定是给人看的中文。 */
 export class ApiError extends Error {
   constructor(
@@ -187,4 +219,30 @@ export const api = {
 
   testProjectModel: (projectId: string) =>
     request<ModelTestResult>(`/api/projects/${projectId}/model/test`, { method: 'POST' }),
+
+  getProjectModel: (projectId: string) =>
+    request<{
+      configured?: boolean
+      provider?: string
+      model?: string
+      source?: string
+      has_key?: boolean
+      error?: string
+    }>(`/api/projects/${projectId}/model`),
+
+  getMessages: (projectId: string) =>
+    request<ChatHistory>(`/api/projects/${projectId}/messages`),
+
+  getRun: (projectId: string) =>
+    request<{ run: ChatRun | null }>(`/api/projects/${projectId}/chat`),
+
+  sendMessage: (projectId: string, content: string) =>
+    request<{ run: ChatRun; message: { id: string; kind: MessageKind; content: string } }>(
+      `/api/projects/${projectId}/chat`,
+      { method: 'POST', ...json({ content }) },
+    ),
+
+  /** 事件流地址；浏览器自带断线重连，游标走标准 Last-Event-ID 头。 */
+  streamUrl: (projectId: string, cursor: number) =>
+    `/api/projects/${projectId}/events/stream?after=${cursor}`,
 }

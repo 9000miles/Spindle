@@ -5,13 +5,13 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import secrets
 from dataclasses import dataclass
 from typing import Any
 
 from app.bootstrap.apply import FileChange
+from app.core.clock import now_iso
 
 TYPE_FRAMEWORK_CREATE = "framework_create"
 TYPE_FRAMEWORK_REPAIR = "framework_repair"
@@ -62,10 +62,6 @@ class Proposal:
 
 def new_proposal_id() -> str:
     return f"prop_{secrets.token_hex(8)}"
-
-
-def now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
 def parse_files(raw: Any) -> tuple[FileChange, ...]:

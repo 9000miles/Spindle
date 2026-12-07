@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app import __version__
+from app.api import chat as chat_api
 from app.api import fs as fs_api
 from app.api import models as models_api
 from app.api import organization as organization_api
@@ -23,6 +25,7 @@ from app.api.security import is_allowed_origin, is_local_host
 from app.bootstrap.schema import FrameworkError
 from app.core.config import Settings, load_settings
 from app.core.db import init_db
+from app.domain.chat import ChatError
 from app.domain.project import ProjectError
 from app.domain.proposal import ProposalError
 from app.models.config import ModelNotConfigured
@@ -36,6 +39,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         resolved.ensure_home()
         init_db(resolved.state_db).close()
+        # 对话在后台线程跑，需要主循环才能把事件投递给 SSE 订阅者
+        chat_api.configure(resolved, asyncio.get_running_loop())
         yield
 
     app = FastAPI(title="Spindle", version=__version__, lifespan=lifespan)
@@ -73,6 +78,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def bootstrap_error_handler(_: Request, exc: BootstrapError) -> JSONResponse:
         return JSONResponse({"detail": str(exc), "code": "bootstrap_failed"}, status_code=400)
 
+    @app.exception_handler(ChatError)
+    async def chat_error_handler(_: Request, exc: ChatError) -> JSONResponse:
+        """对话相关的用户可见错误：空消息、上一轮没跑完等。"""
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
     @app.get("/api/health")
     def health() -> dict:
         return {
@@ -87,6 +97,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(models_api.router)
     app.include_router(fs_api.router)
     app.include_router(organization_api.router)
+    app.include_router(chat_api.router)
     return app
 
 

@@ -1,0 +1,177 @@
+"""对话编排：一轮对话的完整流程——落库、跑总指挥、写回、推事件。
+
+编排层不直接调模型，只经模型接入层与运行时适配层；这里负责把三者接起来。
+对话在后台线程跑，HTTP 立刻返回，前端靠 SSE 跟进度。
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+
+from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
+from app.core.clock import now_iso
+from app.domain.chat import KIND_ASSISTANT, KIND_USER, ChatError, Message, Session
+from app.models import config as model_config
+from app.orchestrator.proposals import ProposalService
+from app.runtime import commander
+from app.storage.chat import ChatStore
+
+
+class ChatService:
+    """总指挥对话；同一项目同一时刻只允许一轮在跑。"""
+
+    def __init__(
+        self,
+        *,
+        store: ChatStore,
+        home: Path,
+        project_id: str,
+        project_dir: Path,
+        proposals: ProposalService,
+        publish: Callable[[str, str, dict[str, Any]], None],
+        on_done: Callable[[str], None],
+    ) -> None:
+        self._store = store
+        self._home = home
+        self._project_id = project_id
+        self._project_dir = project_dir
+        self._proposals = proposals
+        self._publish = publish
+        self._on_done = on_done
+
+    def send(self, content: str, *, run_id: str) -> Message:
+        """落一条用户消息并启动后台运行；返回刚写入的消息。"""
+        session = self._store.ensure_session(self._project_id)
+        message = self._store.add_message(
+            session_id=session.id, kind=KIND_USER, content=content, run_id=run_id
+        )
+        self._publish("chat.queued", run_id, {"message_id": message.id, "session_id": session.id})
+        thread = threading.Thread(
+            target=self._run,
+            args=(session.id, run_id, message),
+            name=f"chat-{run_id}",
+            daemon=True,
+        )
+        thread.start()
+        return message
+
+    def history(self) -> list[Message]:
+        session = self.session()
+        return self._store.messages(session.id) if session else []
+
+    def session(self) -> Session | None:
+        """只查不建：没有会话说明还没发过消息，不必凭空造一个。"""
+        return self._store.get_session(self._project_id)
+
+    def _run(self, session_id: str, run_id: str, user_message: Message) -> None:
+        """后台线程主体：任何异常都要变成 chat.failed 事件与一条可见的助手消息。"""
+        try:
+            resolved = model_config.resolve(
+                self._home,
+                project_model=model_config.read_project_model_field(self._project_dir),
+            )
+            self._publish("chat.started", run_id, {"model": resolved.redacted()})
+
+            history = self._store.history_for_llm(session_id)
+            messages = _to_langchain(history, fallback=user_message)
+
+            turn = commander.run_turn(
+                resolved,
+                project_dir=self._project_dir,
+                messages=messages,
+                propose=self._propose,
+                on_event=lambda event: self._forward(run_id, event),
+            )
+            text = turn.final_text or "（这一轮没有输出）"
+            assistant = self._store.add_message(
+                session_id=session_id,
+                kind=KIND_ASSISTANT,
+                content=text,
+                run_id=run_id,
+                payload={"proposal_id": turn.proposal_id} if turn.proposal_id else None,
+            )
+            self._publish(
+                "chat.finished",
+                run_id,
+                {
+                    "message_id": str(assistant.id),
+                    "text": text,
+                    "proposal_id": turn.proposal_id,
+                    "framework_status": check_framework(self._project_dir)[0],
+                },
+            )
+        except Exception as exc:
+            self._fail(session_id, run_id, exc)
+        finally:
+            self._on_done(run_id)
+
+    def _propose(self, type_: str, files: list[dict[str, str]], reason: str) -> str:
+        proposal = self._proposals.create(
+            project_id=self._project_id, type=type_, files=files, reason=reason
+        )
+        return proposal.id
+
+    def _forward(self, run_id: str, event: dict[str, Any]) -> None:
+        """把运行时事件转成对外事件；工具结果截断，避免事件流被长输出撑爆。"""
+        kind = event.get("kind")
+        if kind == "message.delta":
+            self._publish("chat.delta", run_id, {"text": event.get("content") or ""})
+        elif kind == "tool.call":
+            self._publish(
+                "chat.tool",
+                run_id,
+                {"tool": event.get("name"), "arguments": event.get("arguments") or {}},
+            )
+        elif kind == "tool.result":
+            self._publish(
+                "chat.tool",
+                run_id,
+                {
+                    "tool": event.get("name"),
+                    "result": _clip(str(event.get("result") or "")),
+                },
+            )
+
+    def _fail(self, session_id: str, run_id: str, exc: Exception) -> None:
+        """失败也要留一条助手消息，否则人看到的是自己说了话却没有任何回应。"""
+        kind = "model_not_configured" if isinstance(exc, model_config.ModelNotConfigured) else "run_failed"
+        text = f"这一轮没能完成：{exc}"
+        try:
+            assistant = self._store.add_message(
+                session_id=session_id,
+                kind=KIND_ASSISTANT,
+                content=text,
+                run_id=run_id,
+                payload={"error": kind},
+            )
+            message_id = str(assistant.id)
+        except Exception:  # pragma: no cover - 库都写不进去时只能靠事件
+            message_id = None
+        self._publish(
+            "chat.failed", run_id, {"error": str(exc), "kind": kind, "message_id": message_id}
+        )
+
+
+def _to_langchain(history: list[dict[str, str]], *, fallback: Message) -> list[BaseMessage]:
+    """历史转 LangChain 消息；空历史时至少要有刚写入的那条用户消息。"""
+    converted: list[BaseMessage] = []
+    for item in history:
+        if item["role"] == "user":
+            converted.append(HumanMessage(content=item["content"]))
+        else:
+            converted.append(AIMessage(content=item["content"]))
+    if not converted:
+        converted.append(HumanMessage(content=fallback.content))
+    return converted
+
+
+def _clip(text: str, limit: int = 4000) -> str:
+    return text if len(text) <= limit else text[:limit] + "…（已截断）"
+
+
+__all__ = ["ChatError", "ChatService", "now_iso"]

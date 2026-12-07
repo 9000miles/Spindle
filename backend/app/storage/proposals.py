@@ -11,6 +11,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from app.core.clock import now_iso
 from app.core.db import init_db
 from app.domain.proposal import (
     STATUS_APPLIED,
@@ -21,7 +22,6 @@ from app.domain.proposal import (
     Proposal,
     ProposalError,
     new_proposal_id,
-    now_iso,
     parse_files,
 )
 

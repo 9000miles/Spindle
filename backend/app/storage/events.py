@@ -1,0 +1,112 @@
+"""事件流仓储：追加式写入与按游标读取。
+
+事件是运行态的审计底账，也是 SSE 的数据源；只追加，不修改。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from app.core.clock import now_iso
+from app.core.db import init_db
+
+# 单次订阅最多回放多少条，防止长会话一次吐出全部历史
+REPLAY_LIMIT = 500
+
+
+class EventStore:
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    def append(
+        self,
+        *,
+        project_id: str,
+        type: str,
+        actor_type: str = "commander",
+        actor_id: str | None = None,
+        run_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """写一条事件并返回它（含自增 id，前端拿它当游标）。"""
+        stamp = now_iso()
+        conn = init_db(self._db_path)
+        try:
+            cursor = conn.execute(
+                """INSERT INTO events
+                   (project_id, run_id, type, actor_type, actor_id, reason, payload, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    project_id,
+                    run_id,
+                    type,
+                    actor_type,
+                    actor_id,
+                    reason,
+                    json.dumps(payload or {}, ensure_ascii=False),
+                    stamp,
+                ),
+            )
+            conn.commit()
+            event_id = int(cursor.lastrowid)
+        finally:
+            conn.close()
+        return {
+            "id": event_id,
+            "type": type,
+            "project_id": project_id,
+            "run_id": run_id,
+            "payload": payload or {},
+            "created_at": stamp,
+        }
+
+    def after(self, project_id: str, last_id: int, limit: int = REPLAY_LIMIT) -> list[dict[str, Any]]:
+        """取游标之后的事件，按 id 正序；断线重连就靠它补齐。"""
+        conn = init_db(self._db_path)
+        try:
+            rows = conn.execute(
+                """SELECT * FROM events WHERE project_id = ? AND id > ?
+                   ORDER BY id ASC LIMIT ?""",
+                (project_id, last_id, limit),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [_row_to_event(row) for row in rows]
+
+    def latest_id(self, project_id: str) -> int:
+        conn = init_db(self._db_path)
+        try:
+            row = conn.execute(
+                "SELECT MAX(id) AS last FROM events WHERE project_id = ?", (project_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row["last"] or 0) if row else 0
+
+
+def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "type": row["type"],
+        "project_id": row["project_id"],
+        "run_id": row["run_id"],
+        "payload": _load(row["payload"]),
+        "created_at": row["created_at"],
+    }
+
+
+def _load(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+__all__ = ["EventStore", "REPLAY_LIMIT"]

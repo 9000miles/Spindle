@@ -99,10 +99,10 @@ def propose_framework(
         service=service,
     )
     return {
-        "text": result.text,
+        "text": result.final_text,
         "proposal_id": result.proposal_id,
         "events": result.events,
-        "steps": result.steps,
+        "steps": len(result.events),
     }
 
 
