@@ -1,0 +1,97 @@
+"""SQLite 运行态存储：建表与连接。
+
+运行态统一放工作区级 state.db，所有表带 project_id。
+bootstrap 阶段 .spindle/ 尚未创建，项目级库无从谈起；拆库留到多项目并发
+真的成为瓶颈时再做（见 Docs/设计/数据模型与状态机.md 的待确认决策）。
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS change_proposals (
+    id             TEXT PRIMARY KEY,
+    project_id     TEXT NOT NULL,
+    type           TEXT NOT NULL,
+    payload        TEXT NOT NULL,
+    edited_payload TEXT,
+    diff           TEXT,
+    status         TEXT NOT NULL,
+    created_by     TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    edited_at      TEXT,
+    decided_by     TEXT,
+    decided_at     TEXT,
+    reason         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id             TEXT PRIMARY KEY,
+    project_id     TEXT NOT NULL,
+    type           TEXT NOT NULL,
+    thread_id      TEXT,
+    status         TEXT NOT NULL DEFAULT 'idle',
+    created_at     TEXT NOT NULL,
+    last_active_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_project_type
+    ON sessions (project_id, type);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    run_id     TEXT,
+    kind       TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    payload    TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, id);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id         TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    run_type   TEXT NOT NULL,
+    task_id    TEXT,
+    role_id    TEXT,
+    thread_id  TEXT,
+    status     TEXT NOT NULL,
+    attempt    INTEGER NOT NULL DEFAULT 1,
+    started_at TEXT,
+    ended_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_project ON runs (project_id, status);
+
+CREATE TABLE IF NOT EXISTS events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    task_id    TEXT,
+    run_id     TEXT,
+    type       TEXT NOT NULL,
+    actor_type TEXT NOT NULL,
+    actor_id   TEXT,
+    reason     TEXT,
+    payload    TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_project ON events (project_id, id);
+"""
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    # WAL 让读写不互相阻塞，单进程也受益；事务保持短小
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_db(db_path: Path) -> sqlite3.Connection:
+    conn = connect(db_path)
+    conn.executescript(SCHEMA)
+    conn.commit()
+    return conn
