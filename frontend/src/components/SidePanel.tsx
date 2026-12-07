@@ -1,5 +1,5 @@
-/** 工作台右侧面板：任务与组织两个 tab，内容可筛选搜索；角色只在组织里逐层下钻。 */
-import { useMemo, useState } from 'react'
+/** 工作台右侧面板：任务与组织两个 tab，内容可筛选搜索；组织整棵树默认全展开。 */
+import { useMemo, useState, type ReactNode } from 'react'
 import { api, type Organization, type RoleNode, type Task, type TaskState } from '../api'
 import { useAsync } from './useAsync'
 import { ErrorNote, StatusDot } from './ui'
@@ -178,7 +178,7 @@ function TasksPanel({
   )
 }
 
-/** 组织面板：只显示当前节点的直接下级，逐层下钻，面包屑可返回。 */
+/** 组织面板：按 reports_to / subordinates 构建整棵树，默认全展开；组织节点可折叠，搜索整树高亮。 */
 function OrgPanel({
   projectId,
   onOpenRole,
@@ -189,20 +189,64 @@ function OrgPanel({
   onEnterRole: (role: RoleNode) => void
 }) {
   const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
-  const [here, setHere] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
 
+  const roles = org.data?.roles ?? []
   const rootId = org.data?.root ?? null
-  // here=null 表示在根层：显示 root 的直接下级，而不是 root 自己。
-  const hereId = here ?? rootId
-  const nodes = useMemo(() => {
-    const roles = org.data?.roles ?? []
-    const children = roles.filter((role) => role.reports_to === hereId)
-    if (!query) return children
-    return roles.filter((role) => `${role.id} ${role.title}`.toLowerCase().includes(query.toLowerCase()))
-  }, [org.data, hereId, query])
+  const byId = useMemo(() => new Map(roles.map((role) => [role.id, role])), [roles])
+  const q = query.trim().toLowerCase()
 
-  const current = org.data?.roles.find((role) => role.id === here)
+  const toggle = (id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  // 递归渲染子树：组织节点折叠时隐藏其 children，搜索命中整行高亮但不隐藏节点。
+  const renderNode = (id: string, depth: number): ReactNode => {
+    const role = byId.get(id)
+    if (!role) return null
+    const isOrg = role.subordinates.length > 0
+    const isCollapsed = collapsed.has(id)
+    const hit = q && `${role.id} ${role.title}`.toLowerCase().includes(q)
+    return (
+      <div key={id} className="org-branch">
+        <div
+          className={`org-node${isOrg ? ' is-org' : ''}${hit ? ' org-hit' : ''}`}
+          style={{ paddingLeft: 8 + depth * 14 }}
+        >
+          <button
+            className="org-main"
+            onClick={() => (isOrg ? toggle(id) : onEnterRole(role))}
+            aria-label={isOrg ? `${role.title}，${isCollapsed ? '展开' : '折叠'}下级` : `进入${role.title}对话`}
+          >
+            <span className="org-tog">{isOrg ? (isCollapsed ? '▸' : '▾') : '·'}</span>
+            <span className="org-name">{role.title}</span>
+            <span className="label">
+              {isOrg ? `${role.subordinates.length} 个下级` : '角色 · 对话 ›'}
+            </span>
+          </button>
+          {!isOrg ? (
+            <button className="org-detail" onClick={() => onOpenRole(role)} aria-label={`${role.title}详情`}>
+              详情
+            </button>
+          ) : null}
+        </div>
+        {isOrg && !isCollapsed
+          ? role.subordinates.map((childId) => renderNode(childId, depth + 1))
+          : null}
+      </div>
+    )
+  }
+
+  // 根节点优先取 Framework.root，缺失时退回没有 reports_to 的角色，保证整棵树有入口。
+  const roots = rootId && byId.has(rootId)
+    ? [rootId]
+    : roles.filter((r) => !r.reports_to).map((r) => r.id)
 
   return (
     <div className="panel-content">
@@ -210,42 +254,15 @@ function OrgPanel({
         className="panel-search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="搜索角色…"
-        aria-label="搜索角色"
+        placeholder="搜索组织或角色（整树高亮）…"
+        aria-label="搜索组织或角色"
       />
-      <div className="org-crumb">
-        <button className={!query && !here ? 'on' : ''} onClick={() => { setHere(null); setQuery('') }}>
-          {current && here ? '总指挥' : (org.data?.roles.find((r) => r.id === rootId)?.title ?? '总指挥')}
-        </button>
-        {here && !query ? (
-          <>
-            <span>/</span>
-            <button className="on" onClick={() => setHere(current?.reports_to ?? null)}>{current?.title ?? here}</button>
-          </>
-        ) : null}
-      </div>
       <ErrorNote error={org.error} />
       <div className="panel-scroll">
         {org.loading && !org.data ? <p className="empty">载入中…</p> : null}
-        {!nodes.length ? <p className="empty">这一层没有角色。</p> : null}
-        {nodes.map((role) => (
-          <div key={role.id} className="org-node">
-            <button
-              className="org-main"
-              onClick={() =>
-                role.subordinates.length ? setHere(role.id) : onEnterRole(role)
-              }
-            >
-              <span>{role.title}</span>
-              <span className="label">
-                {role.subordinates.length ? `${role.subordinates.length} 个下级 ›` : '角色 · 对话 ›'}
-              </span>
-            </button>
-            <button className="org-detail" onClick={() => onOpenRole(role)} aria-label={`${role.title}详情`}>
-              详情
-            </button>
-          </div>
-        ))}
+        {!org.data && !org.loading ? <p className="empty">组织架构未建立。</p> : null}
+        {org.data && !roles.length ? <p className="empty">组织里还没有角色。</p> : null}
+        {roots.map((id) => renderNode(id, 0))}
       </div>
     </div>
   )

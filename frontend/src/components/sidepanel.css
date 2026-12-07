@@ -133,39 +133,32 @@
 .task-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .task-meta { font-size: 10.5px; color: var(--faint); }
 
-.org-crumb { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.org-crumb button {
-  background: none;
-  border: none;
-  padding: 2px 0;
-  color: var(--faint);
-  cursor: pointer;
-  font-size: 12px;
-}
-.org-crumb button.on { color: var(--text); }
-.org-crumb button:hover { color: var(--text); }
-.org-crumb span { color: var(--faint); }
-
+/* 组织整棵树：默认全展开，递归缩进，根节点左边框承接层级。 */
+.org-branch { position: relative; }
 .org-node {
   display: flex;
   align-items: stretch;
   border-bottom: 1px solid var(--line2);
+  border-left: 1px solid var(--line);
 }
+.org-node.is-org > .org-main { color: var(--accent-hi); }
+.org-node.org-hit { background: var(--ink3); }
 .org-main {
   flex: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 7px;
   background: none;
   border: none;
-  padding: 10px 8px;
+  padding: 9px 8px;
   text-align: left;
   color: var(--text);
   font-size: 13px;
   cursor: pointer;
 }
 .org-main:hover { background: var(--ink3); }
+.org-tog { flex: 0 0 12px; font: 11px var(--mono); color: var(--faint); }
+.org-name { flex: 1; }
 .org-detail {
   flex: 0 0 auto;
   background: none;
