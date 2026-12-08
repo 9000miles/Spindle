@@ -1,8 +1,8 @@
 """最小调度器：把已指派的任务跑起来。
 
 异角色并行用线程、写冲突靠 PathLocks 排队、总指挥派活时自己标执行时机。
-M2 补上资源统筹屏障：依赖任务全 accepted 才放行（等齐），执行期按写路径锁定，
-全局并发上限默认 4。刻意不做数据库队列轮询：本地单用户，重启后不自动恢复 running
+M2 补上资源统筹屏障：依赖任务全 accepted 才放行（等齐），执行期按写路径锁定。
+刻意不做数据库队列轮询：本地单用户，重启后不自动恢复 running
 是可接受的，写纸条排队只会多一层用不上的机制。
 
 任务提交后的验收、复盘后的重新调度都不归调度层管：通过 on_submitted / on_decided
@@ -43,10 +43,6 @@ class DispatcherError(RuntimeError):
     """调度相关的用户可见错误。"""
 
 
-# 全局同时运行上限；与 Docs/设计/角色与运行时.md 的 max_parallel_runs=4 对齐
-DEFAULT_MAX_PARALLEL_RUNS = 4
-
-
 class TaskDispatcher:
     """任务调度：指派即起后台线程，写冲突排队，排队任务等人触发。
 
@@ -64,7 +60,6 @@ class TaskDispatcher:
         project_dir: Path,
         publish: EventSink,
         on_submitted: SubmittedHook | None = None,
-        max_parallel_runs: int = DEFAULT_MAX_PARALLEL_RUNS,
     ) -> None:
         self._tasks = tasks
         self._locks = locks
@@ -74,7 +69,6 @@ class TaskDispatcher:
         self._project_dir = project_dir
         self._publish = publish
         self._on_submitted = on_submitted
-        self._max_parallel = max(1, max_parallel_runs)
         self._running: dict[str, str] = {}  # task_id -> run_id
         self._waiting: set[str] = set()  # 被屏障拦住、等齐放行的任务
         self._guard = threading.Lock()
@@ -117,7 +111,7 @@ class TaskDispatcher:
         return self._start(task, load_framework(self._project_dir))
 
     def release_ready(self) -> None:
-        """放行等待中的任务：依赖已验收或并发有空位时起运行。
+        """放行等待中的任务：依赖已验收后起运行。
 
         由人确认任务（accept）后调用；一个运行结束时也会兜底调用一次。
         """
@@ -152,12 +146,8 @@ class TaskDispatcher:
         with self._guard:
             if task.id in self._running:
                 return False
-            full = len(self._running) >= self._max_parallel
             run_id = f"run_{task.id}_{uuid.uuid4().hex[:12]}"
-            if not full:
-                self._running[task.id] = run_id
-        if full:
-            return self._defer(task, "同时运行的任务数已达上限")
+            self._running[task.id] = run_id
 
         thread = threading.Thread(
             target=self._run,
@@ -253,7 +243,6 @@ class TaskDispatcher:
             for path in acquired:
                 self._locks.release(run_id)
             self._finish(task_id)
-            # 一个运行结束可能腾出并发空位，兜底再放一次等待任务
             self.release_ready()
 
     def _barrier(self, task: Task, run_id: str, write_paths: list[str]) -> None:
@@ -306,4 +295,4 @@ def _write_paths(definition: dict) -> list[str]:
     return [str(item) for item in raw if isinstance(item, str)]
 
 
-__all__ = ["DEFAULT_MAX_PARALLEL_RUNS", "DispatcherError", "TaskDispatcher"]
+__all__ = ["DispatcherError", "TaskDispatcher"]

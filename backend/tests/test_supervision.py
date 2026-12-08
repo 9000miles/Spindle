@@ -5,8 +5,6 @@
 
 from __future__ import annotations
 
-import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -173,7 +171,7 @@ def test_supervision_review_validates_decision() -> None:
 
 
 def _dispatcher(
-    tmp_path: Path, project_dir: Path, *, max_parallel: int = 4, events: list[Any] | None = None
+    tmp_path: Path, project_dir: Path, *, events: list[Any] | None = None
 ) -> TaskDispatcher:
     published = events if events is not None else []
     return TaskDispatcher(
@@ -184,7 +182,6 @@ def _dispatcher(
         project_id="p1",
         project_dir=project_dir,
         publish=lambda pid, kind, run_id, payload: published.append((kind, payload)),
-        max_parallel_runs=max_parallel,
     )
 
 
@@ -210,41 +207,3 @@ def test_dependency_not_accepted_is_deferred(tmp_path: Path) -> None:
     assert any(e["type"] == "barrier.waiting" and e["task_id"] == task.id for e in events)
 
 
-def test_max_parallel_runs_caps_active_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """并发上限：同时运行的任务数不超过 max_parallel_runs。"""
-    import app.scheduler.dispatcher as dispatcher_module
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    entered = threading.Event()
-    gate = threading.Event()
-
-    class _Slow:
-        submitted = True
-        summary = "done"
-        artifact_paths: list[str] = []
-
-        def run(self, *a: Any, **k: Any) -> _Slow:
-            entered.set()
-            gate.wait(timeout=5)
-            return self
-
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", _Slow().run)
-
-    project_dir = _project(tmp_path)
-    dispatcher = _dispatcher(tmp_path, project_dir, max_parallel=1)
-    store = TaskStore(tmp_path / "state.db")
-    first = store.create(project_id="p1", title="1", acceptance_criteria="x", assignee_role_id="writer")
-    first = store.transition(project_id="p1", task_id=first.id, target=t.ASSIGNED, actor_type="system")
-    second = store.create(project_id="p1", title="2", acceptance_criteria="x", assignee_role_id="writer")
-    second = store.transition(project_id="p1", task_id=second.id, target=t.ASSIGNED, actor_type="system")
-
-    assert dispatcher.dispatch(first) is True
-    assert entered.wait(timeout=5)
-    assert dispatcher.dispatch(second) is False  # 并发已满，被拦住
-    assert set(dispatcher.current_runs()) == {first.id}
-
-    gate.set()
-    deadline = time.time() + 5
-    while time.time() < deadline and dispatcher.current_runs():
-        time.sleep(0.02)
-    assert dispatcher.current_runs() == {}
