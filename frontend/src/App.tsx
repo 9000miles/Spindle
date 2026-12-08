@@ -12,6 +12,7 @@ import ProposalsPage from './pages/ProposalsPage'
 import ProposalPage from './pages/ProposalPage'
 import TasksPage from './pages/TasksPage'
 import TaskDetailPage from './pages/TaskDetailPage'
+import LessonsPage from './pages/LessonsPage'
 
 export default function App() {
   return (
@@ -25,6 +26,7 @@ export default function App() {
         <Route path="roles/:roleId" element={<RolePage />} />
         <Route path="tasks" element={<TasksPage />} />
         <Route path="tasks/:taskId" element={<TaskDetailPage />} />
+        <Route path="lessons" element={<LessonsPage />} />
         <Route path="proposals" element={<ProposalsPage />} />
         <Route path="proposals/:proposalId" element={<ProposalPage />} />
         <Route path="settings" element={<ProjectSettingsPage />} />

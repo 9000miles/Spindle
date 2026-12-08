@@ -111,6 +111,27 @@ export type TaskState =
   | 'escalated' | 'blocked' | 'cancelled'
 export type DispatchMode = 'now' | 'piggyback' | 'queued'
 
+/** 经验候选与审核决定：运行提交候选，人审后定去向。 */
+export interface LessonCandidate {
+  id: string
+  project_id: string
+  task_id: string
+  run_id: string
+  role_id: string
+  content: string
+  suggested_target: string
+  status: 'proposed' | 'decided' | 'recorded' | 'discarded'
+  created_at: string
+  decision: {
+    target: LessonTarget
+    reason: string
+    decided_by: string
+    applied_run_id: string | null
+  } | null
+}
+
+export type LessonTarget = 'role_memory' | 'project_lesson' | 'discard'
+
 export interface Task {
   id: string
   title: string
@@ -381,6 +402,22 @@ export const api = {
     request<{ task_id: string; state: string } | { error: string }>(
       `/api/projects/${projectId}/tasks/${taskId}/supervision/confirm`,
       json(draft),
+    ),
+
+  listLessons: (projectId: string, status?: string) =>
+    request<{ candidates: LessonCandidate[] } | { error: string }>(
+      `/api/projects/${projectId}/lessons${status ? `?status=${encodeURIComponent(status)}` : ''}`,
+    ),
+
+  listTaskLessons: (projectId: string, taskId: string) =>
+    request<{ candidates: LessonCandidate[] } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/lessons`,
+    ),
+
+  decideLesson: (projectId: string, candidateId: string, target: LessonTarget, reason: string) =>
+    request<{ error?: string }>(
+      `/api/projects/${projectId}/lessons/${candidateId}/decide`,
+      { method: 'POST', ...json({ target, reason }) },
     ),
 
   getMessages: (projectId: string, sessionType?: string) =>

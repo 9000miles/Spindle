@@ -27,10 +27,12 @@ from app.domain.task import (
     Task,
     TaskError,
 )
+from app.domain.lesson import normalize_candidate_content
 from app.models import config as model_config
 from app.models.config import ResolvedModel
 from app.runtime import executor
 from app.storage.events import EventStore
+from app.storage.lessons import LessonStore
 from app.storage.locks import LockError, LockTimeout, PathLocks
 from app.storage.tasks import TaskStore
 
@@ -59,11 +61,13 @@ class TaskDispatcher:
         project_id: str,
         project_dir: Path,
         publish: EventSink,
+        lessons: LessonStore | None = None,
         on_submitted: SubmittedHook | None = None,
     ) -> None:
         self._tasks = tasks
         self._locks = locks
         self._events = events
+        self._lessons = lessons
         self._home = home
         self._project_id = project_id
         self._project_dir = project_dir
@@ -221,6 +225,31 @@ class TaskDispatcher:
                 run_id,
                 {"task_id": task.id, "summary": turn.summary},
             )
+            # 经验候选先落库再记事件：审核页靠库里的候选工作，事件只是通知。
+            for raw in turn.lesson_candidates:
+                if self._lessons is None:
+                    break
+                content = normalize_candidate_content(raw)
+                candidate = self._lessons.add_candidate(
+                    project_id=self._project_id,
+                    task_id=task.id,
+                    run_id=run_id,
+                    role_id=task.assignee_role_id or "",
+                    content=content,
+                )
+                self._events.append(
+                    project_id=self._project_id,
+                    type="lesson.proposed",
+                    actor_type="role",
+                    actor_id=task.assignee_role_id,
+                    run_id=run_id,
+                    task_id=task.id,
+                    payload={"candidate_id": candidate.id, "content": content},
+                )
+                self._publish(
+                    self._project_id, "lesson.proposed", run_id,
+                    {"task_id": task.id, "candidate_id": candidate.id, "content": content},
+                )
             if self._on_submitted is not None:
                 # 验收失败不能把已提交任务打回 blocked：它已是 SUBMITTED，
                 # 失败要留在那个状态给人看见，所以异常就地吞掉并记事件。

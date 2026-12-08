@@ -86,6 +86,7 @@ export default function TasksPage() {
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
+          <Link to={`/projects/${projectId}/lessons`}><Button>经验审核</Button></Link>
           <Link to={`/projects/${projectId}`}><Button>回对话</Button></Link>
         </div>
       </header>

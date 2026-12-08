@@ -125,6 +125,31 @@ CREATE TABLE IF NOT EXISTS path_locks (
     expires_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_path_locks_project ON path_locks (project_id);
+
+CREATE TABLE IF NOT EXISTS lesson_candidates (
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL,
+    task_id          TEXT NOT NULL,
+    run_id           TEXT,
+    role_id          TEXT NOT NULL,
+    content          TEXT NOT NULL,
+    suggested_target TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'proposed',
+    created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_candidates_project ON lesson_candidates (project_id, status);
+
+CREATE TABLE IF NOT EXISTS lesson_decisions (
+    id             TEXT PRIMARY KEY,
+    project_id     TEXT NOT NULL,
+    candidate_id   TEXT NOT NULL UNIQUE,
+    target         TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    decided_by     TEXT NOT NULL,
+    applied_run_id TEXT,
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_decisions_project ON lesson_decisions (project_id);
 """
 
 

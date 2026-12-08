@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from app.api.deps import get_projects, get_settings
-from app.api.task_runtime import dispatcher_for, review_for, supervision_for
+from app.api.task_runtime import dispatcher_for, lesson_for, review_for, supervision_for
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
 from app.orchestrator.review import ReviewError
@@ -183,6 +183,58 @@ def get_supervision(
     if task is None:
         return {"error": "任务不存在"}
     return {"detail": supervision_for(project_id).detail(task)}
+
+
+class LessonDecisionBody(BaseModel):
+    """审核经验候选的表单：去向三选一，理由必填。"""
+
+    target: str
+    reason: str
+
+
+@router.get("/api/projects/{project_id}/lessons")
+def list_lessons(
+    project_id: str,
+    status: str | None = None,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """经验审核页：列出该项目全部候选及审核决定。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    return {"candidates": lesson_for(project_id).list(status=status)}
+
+
+@router.get("/api/projects/{project_id}/tasks/{task_id}/lessons")
+def list_task_lessons(
+    project_id: str,
+    task_id: str,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """任务详情页：这个任务产出的经验候选及审核结果。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    return {"candidates": lesson_for(project_id).list(task_id=task_id)}
+
+
+@router.post("/api/projects/{project_id}/lessons/{candidate_id}/decide")
+def decide_lesson(
+    project_id: str,
+    candidate_id: str,
+    body: LessonDecisionBody,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """总指挥审核一条经验候选：写角色记忆 / 写项目教训 / 丢弃。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    try:
+        return lesson_for(project_id).decide(
+            candidate_id, target=body.target, reason=body.reason
+        )
+    except RuntimeError as exc:
+        return {"error": str(exc)}
 
 
 @router.post("/api/projects/{project_id}/tasks/{task_id}/supervision/draft")

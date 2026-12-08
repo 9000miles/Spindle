@@ -42,6 +42,8 @@ SYSTEM_PROMPT = """你是 {title}（角色 id：{role_id}），在项目「{proj
 ## 怎么算干完
 动手前先读相关文件，确认理解正确再改。干完后必须调用 submit_result 提交：
 summary 写你做了什么、改动了哪些文件、还有哪些没做；artifacts 列出产物路径。
+有值得沉淀的经验时一并放 lessons（场景、问题、有效做法、适用范围写清楚）；
+没有就留空。经验只是候选，由总指挥审核后决定去向，你不能直接写记忆或教训文件。
 不调用 submit_result 视为没提交，任务会一直停在运行中。
 {memory}"""
 
@@ -70,6 +72,7 @@ class TaskRun:
     submitted: bool = False
     summary: str = ""
     artifact_paths: list[str] = field(default_factory=list)
+    lesson_candidates: list[str] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -98,14 +101,19 @@ def run_task(
     result = TaskRun()
 
     @tool(SUBMIT_TOOL)
-    def submit_result(summary: str, artifacts: list[str] | None = None) -> str:
-        """提交本次任务结果。summary 必填；artifacts 为产物相对路径列表。"""
+    def submit_result(
+        summary: str,
+        artifacts: list[str] | None = None,
+        lessons: list[str] | None = None,
+    ) -> str:
+        """提交任务结果。lessons 是经验候选列表，由总指挥审核，不能直接写记忆。"""
         text = (summary or "").strip()
         if not text:
             raise ValueError("summary 不能为空：写清做了什么、改了哪些文件、还有什么没做")
         result.submitted = True
         result.summary = text
         result.artifact_paths = [p.replace("\\", "/") for p in (artifacts or [])]
+        result.lesson_candidates = [(item or "").strip() for item in (lessons or []) if (item or "").strip()]
         return "已提交。"
 
     history = list(messages) if messages else [HumanMessage(content=f"开始执行任务：{task.title}")]
@@ -220,7 +228,11 @@ def _write_paths(definition: dict[str, Any]) -> list[str]:
 
 def make_submit_tool() -> BaseTool:  # pragma: no cover - 供测试断言工具名
     @tool(SUBMIT_TOOL)
-    def submit_result(summary: str, artifacts: list[str] | None = None) -> str:
+    def submit_result(
+        summary: str,
+        artifacts: list[str] | None = None,
+        lessons: list[str] | None = None,
+    ) -> str:
         """提交本次任务结果。"""
         return "已提交。"
 
