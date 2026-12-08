@@ -195,3 +195,29 @@ def test_normalize_content_truncates_long_text() -> None:
     text = normalize_content("x" * 50000)
     assert len(text) < 50000
     assert text.endswith("（内容过长已截断）")
+
+
+def test_trace_merges_thinking_and_pairs_tool_results() -> None:
+    """过程记录：连续思维链合并成一步，工具结果回填到对应调用上。"""
+    from app.orchestrator.chat import _Trace
+
+    trace = _Trace()
+    trace.record({"kind": "thinking.delta", "content": "先看看"})
+    trace.record({"kind": "thinking.delta", "content": "目录结构"})
+    trace.record({"kind": "tool.call", "name": "ls", "arguments": {"path": "/"}})
+    trace.record({"kind": "tool.result", "name": "ls", "result": "README.md"})
+    trace.record({"kind": "message.delta", "content": "正文不进过程"})
+
+    steps = trace.payload()["steps"]
+    assert steps[0] == {"kind": "thinking", "text": "先看看目录结构"}
+    assert steps[1] == {"kind": "tool", "name": "ls", "arguments": {"path": "/"}, "result": "README.md"}
+    assert len(steps) == 2
+
+
+def test_trace_is_empty_without_thinking_or_tools() -> None:
+    """没有思考也没有工具时不要往消息上挂空结构。"""
+    from app.orchestrator.chat import _Trace
+
+    trace = _Trace()
+    trace.record({"kind": "message.delta", "content": "直接回答"})
+    assert trace.payload() == {}

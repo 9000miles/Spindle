@@ -15,10 +15,17 @@ from app.storage.tasks import TaskStore
 
 
 @pytest.fixture()
-def client(tmp_path: Path) -> Iterator[TestClient]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    from app.api import task_runtime, tasks as tasks_api
+
+    # 调度器注册表是进程级缓存：每个用例都换了 state.db，不清空会拿到上一个用例的库
+    task_runtime.reset()
+    # 取消任务会真的去起一轮对话；单测里没有模型，默认换成空实现，避免后台线程报错
+    monkeypatch.setattr(tasks_api, "notify_task_cancelled", lambda *a, **k: None)
     app = create_app(Settings(home=tmp_path / "workspace"))
     with TestClient(app, base_url="http://127.0.0.1") as test_client:
         yield test_client
+    task_runtime.reset()
 
 
 def _project(client: TestClient, tmp_path: Path) -> str:
@@ -57,6 +64,53 @@ def test_start_rejects_non_assigned(client: TestClient, tmp_path: Path) -> None:
     )
     response = client.post(f"/api/projects/demo/tasks/{task.id}/start")
     assert "error" in response.json()
+
+
+def test_cancel_task_notifies_dispatcher(client: TestClient, tmp_path: Path) -> None:
+    """取消任务：状态变 cancelled，派单人进 payload，通知送到派单人会话。"""
+    from app.api import tasks as tasks_api
+
+    _project(client, tmp_path)
+    store = TaskStore(tmp_path / "workspace" / "state.db")
+    task = store.create(
+        project_id="demo", title="写文档", acceptance_criteria="有 README",
+        assignee_role_id="writer", dispatched_by="commander",
+    )
+    store.transition(project_id="demo", task_id=task.id, target=t.ASSIGNED, actor_type="commander")
+
+    seen: list[tuple[str, str, str]] = []
+    original = tasks_api.notify_task_cancelled
+
+    def spy(project_id: str, *, task: t.Task, reason: str) -> str | None:
+        seen.append((project_id, task.dispatched_by, reason))
+        return None
+
+    tasks_api.notify_task_cancelled = spy  # type: ignore[assignment]
+    try:
+        response = client.post(
+            f"/api/projects/demo/tasks/{task.id}/cancel", params={"reason": "方向变了"}
+        )
+    finally:
+        tasks_api.notify_task_cancelled = original
+
+    assert response.status_code == 200
+    assert response.json()["state"] == t.CANCELLED
+    assert seen == [("demo", "commander", "方向变了")]
+    detail = client.get(f"/api/projects/demo/tasks/{task.id}").json()["task"]
+    assert detail["state"] == t.CANCELLED
+    assert detail["dispatched_by"] == "commander"
+
+
+def test_cancel_terminal_task_reports_error(client: TestClient, tmp_path: Path) -> None:
+    """已取消的任务再取消要报错，不能静默成功。"""
+    _project(client, tmp_path)
+    store = TaskStore(tmp_path / "workspace" / "state.db")
+    task = store.create(
+        project_id="demo", title="写文档", acceptance_criteria="有 README", assignee_role_id="writer"
+    )
+    client.post(f"/api/projects/demo/tasks/{task.id}/cancel")
+    again = client.post(f"/api/projects/demo/tasks/{task.id}/cancel")
+    assert "error" in again.json()
 
 
 def test_review_endpoints_work_on_cold_start(client: TestClient, tmp_path: Path) -> None:

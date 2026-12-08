@@ -44,8 +44,13 @@ class TaskPort:
         reviewer_role_id: str | None = None,
         dispatch_mode: str = t.DISPATCH_NOW,
         dispatch_text: str = "",
+        dispatched_by: str = "commander",
     ) -> dict[str, Any]:
-        """建任务并当场指派；验收标准、执行与检查角色在这一步定下，之后冻结。"""
+        """建任务并当场指派；验收标准、执行与检查角色在这一步定下，之后冻结。
+
+        dispatched_by 是派单人：总指挥自己派就是 "commander"，角色代派就传角色 id，
+        取消任务时按它路由通知。
+        """
         roles = {role["id"] for role in self.list_roles()}
         if assignee_role_id not in roles:
             raise TaskPortError(f"角色不存在：{assignee_role_id}")
@@ -66,6 +71,7 @@ class TaskPort:
             reviewer_role_id=reviewer_role_id,
             dispatch_mode=mode,
             dispatch_text=text,
+            dispatched_by=dispatched_by or "commander",
         )
         assigned = self._store.transition(
             project_id=self._dispatcher.project_id,

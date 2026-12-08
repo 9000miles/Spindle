@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     artifact_paths      TEXT NOT NULL DEFAULT '[]',
     summary             TEXT NOT NULL DEFAULT '',
     attempt             INTEGER NOT NULL DEFAULT 1,
+    dispatched_by       TEXT NOT NULL DEFAULT 'commander',
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
@@ -178,6 +179,11 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     if "dispatch_text" not in columns:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN dispatch_text TEXT NOT NULL DEFAULT ''"
+        )
+    # 派单人：取消任务要通知到派它的人，老库统一按总指挥补，避免空值分不清谁派的。
+    if "dispatched_by" not in columns:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN dispatched_by TEXT NOT NULL DEFAULT 'commander'"
         )
     # 会话隔离：老库的事件没有 session_id，补列后由新写入逐步填充；历史事件留空不归属任何会话。
     if "session_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(events)")}:

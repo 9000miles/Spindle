@@ -8,10 +8,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from app.api.chat import notify_task_cancelled
 from app.api.deps import get_projects, get_settings
 from app.api.task_runtime import dispatcher_for, lesson_for, review_for, supervision_for
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
+from app.domain.task import TaskError
 from app.orchestrator.review import ReviewError
 from app.scheduler.dispatcher import DispatcherError
 from app.storage.tasks import TaskStore
@@ -34,6 +36,25 @@ def _store(settings: Settings = Depends(get_settings)) -> TaskStore:
     return TaskStore(settings.state_db)
 
 
+def _task_payload(task) -> dict:
+    """任务对外的统一形状；列表与详情共用，避免两处字段各写一遍漏掉新字段。"""
+    return {
+        "id": task.id,
+        "title": task.title,
+        "state": task.state,
+        "assignee_role_id": task.assignee_role_id,
+        "reviewer_role_id": task.reviewer_role_id,
+        "dispatch_mode": task.dispatch_mode,
+        "acceptance_criteria": task.acceptance_criteria,
+        "dispatch_text": task.dispatch_text,
+        "summary": task.summary,
+        "artifact_paths": list(task.artifact_paths),
+        "dispatched_by": task.dispatched_by,
+        "created_at": task.created_at,
+        "updated_at": task.updated_at,
+    }
+
+
 @router.get("/api/projects/{project_id}/tasks")
 def list_tasks(
     project_id: str,
@@ -44,25 +65,7 @@ def list_tasks(
     projects.get(project_id)
     store = TaskStore(settings.state_db)
     items = store.list(project_id, state=state)
-    return {
-        "tasks": [
-            {
-                "id": item.id,
-                "title": item.title,
-                "state": item.state,
-                "assignee_role_id": item.assignee_role_id,
-                "reviewer_role_id": item.reviewer_role_id,
-                "dispatch_mode": item.dispatch_mode,
-                "acceptance_criteria": item.acceptance_criteria,
-                "dispatch_text": item.dispatch_text,
-                "summary": item.summary,
-                "artifact_paths": list(item.artifact_paths),
-                "created_at": item.created_at,
-                "updated_at": item.updated_at,
-            }
-            for item in items
-        ]
-    }
+    return {"tasks": [_task_payload(item) for item in items]}
 
 
 @router.get("/api/projects/{project_id}/tasks/{task_id}")
@@ -76,22 +79,7 @@ def get_task(
     task = store.get(project_id, task_id)
     if task is None:
         return {"error": "任务不存在"}
-    return {
-        "task": {
-            "id": task.id,
-            "title": task.title,
-            "state": task.state,
-            "assignee_role_id": task.assignee_role_id,
-            "reviewer_role_id": task.reviewer_role_id,
-            "dispatch_mode": task.dispatch_mode,
-            "acceptance_criteria": task.acceptance_criteria,
-            "dispatch_text": task.dispatch_text,
-            "summary": task.summary,
-            "artifact_paths": list(task.artifact_paths),
-            "created_at": task.created_at,
-            "updated_at": task.updated_at,
-        }
-    }
+    return {"task": _task_payload(task)}
 
 
 @router.post("/api/projects/{project_id}/tasks/{task_id}/start")
@@ -109,6 +97,29 @@ def start_task(
     except DispatcherError as exc:
         return {"error": str(exc)}
     return {"task_id": task_id, "started": started}
+
+
+@router.post("/api/projects/{project_id}/tasks/{task_id}/cancel")
+def cancel_task(
+    project_id: str,
+    task_id: str,
+    reason: str = "",
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """人取消任务：改状态、释放锁，并通知派单人重新规划。"""
+    projects.get(project_id)
+    dispatcher = dispatcher_for(project_id, settings=settings, projects=projects)
+    try:
+        task = dispatcher.cancel(task_id, reason=reason)
+    except (DispatcherError, TaskError) as exc:
+        return {"error": str(exc)}
+    # 通知派单人在后台跑一轮；它正忙就只落消息，不影响取消结果
+    try:
+        notify_task_cancelled(project_id, task=task, reason=reason)
+    except Exception:  # noqa: BLE001 - 通知失败不能回滚已完成的取消
+        pass
+    return {"task_id": task_id, "state": task.state}
 
 
 @router.get("/api/projects/{project_id}/tasks/{task_id}/review")

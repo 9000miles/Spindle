@@ -155,10 +155,14 @@ def run(
 
 
 def _on_chunk(payload: Any, emit: EventSink) -> None:
-    """逐 token 的增量；只转主代理的正文，工具调用另有 updates 事件。"""
+    """逐 token 的增量；只转主代理的正文与思维链，工具调用另有 updates 事件。"""
     chunk, metadata = payload
     if metadata.get("langgraph_node") != "model":
         return
+    # 厂商把思维链放在非标准字段里，模型接入层已把它挂回 additional_kwargs
+    reasoning = getattr(chunk, "additional_kwargs", {}).get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        emit("thinking.delta", role="assistant", content=reasoning)
     text = chunk.content if isinstance(chunk.content, str) else ""
     if text:
         emit("message.delta", role="assistant", content=text)

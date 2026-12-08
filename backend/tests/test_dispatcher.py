@@ -187,3 +187,78 @@ def test_unknown_role_is_rejected(tmp_path: Path) -> None:
     task = _assigned(tmp_path, assignee="不存在")
     with pytest.raises(DispatcherError):
         dispatcher.dispatch(task)
+
+
+def test_cancel_marks_cancelled_and_keeps_dispatcher(tmp_path: Path) -> None:
+    """取消只改状态并记事件；派单人信息随任务带出，供上层路由通知。"""
+    project_dir = _project(tmp_path)
+    published: list[Any] = []
+    dispatcher = _dispatcher(tmp_path, project_dir, events=published)
+    task = _assigned(tmp_path)
+
+    moved = dispatcher.cancel(task.id, reason="方向变了")
+
+    assert moved.state == t.CANCELLED
+    assert moved.dispatched_by == "commander"
+    assert any(kind == "task.cancelled" for kind, _ in published)
+    with pytest.raises(DispatcherError):
+        dispatcher.cancel(task.id)
+
+
+def test_cancelled_task_discards_late_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """取消后模型仍会跑完；结果必须丢弃，不能把 cancelled 拉回 submitted 或 blocked。"""
+    import time
+
+    import app.scheduler.dispatcher as dispatcher_module
+
+    gate = __import__("threading").Event()
+
+    def slow_submit(*_a: Any, **_k: Any) -> Any:
+        gate.wait(5)
+        return _Submitted()
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", slow_submit)
+
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    task = _assigned(tmp_path)
+    dispatcher.dispatch(task)
+    dispatcher.cancel(task.id, reason="不要了")
+    gate.set()
+
+    deadline = time.time() + 5
+    while time.time() < deadline and dispatcher.current_runs():
+        time.sleep(0.02)
+    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+    assert moved is not None
+    assert moved.state == t.CANCELLED
+
+
+def test_recover_restarts_residual_running_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """进程重启后库里残留的 running 任务要接着跑完，而不是永远卡住。"""
+    import time
+
+    import app.scheduler.dispatcher as dispatcher_module
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
+
+    project_dir = _project(tmp_path)
+    task = _assigned(tmp_path)
+    # 模拟上次进程崩在这里：库里是 running，但线程已随进程消失
+    TaskStore(tmp_path / "state.db").transition(
+        project_id="p1", task_id=task.id, target=t.RUNNING, actor_type="system"
+    )
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    assert dispatcher.recover() == [task.id]
+
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+        if moved is not None and moved.state == t.SUBMITTED and not dispatcher.current_runs():
+            break
+        time.sleep(0.02)
+    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+    assert moved is not None
+    assert moved.state == t.SUBMITTED

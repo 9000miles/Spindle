@@ -59,12 +59,25 @@ class ChatService:
         # 总指挥与角色共用同一套流程，靠 session_type 隔离消息流
         self._session_type = session_type
 
-    def send(self, content: str, *, run_id: str, members: list[str] | None = None) -> Message:
-        """落一条用户消息并启动后台运行；群聊把成员写进首条消息，供后续每轮取用。"""
+    def send(
+        self,
+        content: str,
+        *,
+        run_id: str,
+        members: list[str] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> Message:
+        """落一条用户消息并启动后台运行；群聊把成员写进首条消息，供后续每轮取用。
+
+        extra 是附加到消息 payload 上的结构化信息（例如「任务被取消」的系统通知）。
+        """
         session = self._store.ensure_session(self._project_id, self._session_type)
-        payload = {"members": members} if members else None
+        payload: dict[str, Any] = dict(extra or {})
+        if members:
+            payload["members"] = members
         message = self._store.add_message(
-            session_id=session.id, kind=KIND_USER, content=content, run_id=run_id, payload=payload
+            session_id=session.id, kind=KIND_USER, content=content, run_id=run_id,
+            payload=payload or None,
         )
         self._publish("chat.queued", run_id, {"message_id": message.id}, session.id)
         thread = threading.Thread(
@@ -76,6 +89,17 @@ class ChatService:
         thread.start()
         return message
 
+    def note(self, content: str, *, extra: dict[str, Any] | None = None) -> Message:
+        """只落一条通知消息，不跑模型；用于总指挥正忙时留下取消通知。
+
+        存成 user 消息是为了让总指挥下一轮能在历史里看到它（system 不进模型上下文）；
+        前端据 payload.kind 把它渲染成系统提示，不会冒充用户说的话。
+        """
+        session = self._store.ensure_session(self._project_id, self._session_type)
+        return self._store.add_message(
+            session_id=session.id, kind=KIND_USER, content=content, payload=extra or None
+        )
+
     def history(self) -> list[Message]:
         session = self.session()
         return self._store.messages(session.id) if session else []
@@ -86,6 +110,7 @@ class ChatService:
 
     def _run(self, session_id: str, run_id: str, user_message: Message) -> None:
         """后台线程主体：任何异常都要变成 chat.failed 事件与一条可见的助手消息。"""
+        trace = _Trace()
         try:
             resolved = model_config.resolve(
                 self._home,
@@ -96,7 +121,9 @@ class ChatService:
             history = self._store.history_for_llm(session_id)
             messages = _to_langchain(history, fallback=user_message)
 
-            on_event = lambda event: self._forward(run_id, event, session_id)
+            def on_event(event: dict[str, Any]) -> None:
+                trace.record(event)
+                self._forward(run_id, event, session_id)
             proposal_id: str | None = None
             if self._session_type.startswith(GROUP_SESSION_PREFIX):
                 self._run_group(session_id, run_id, messages, resolved)
@@ -140,12 +167,19 @@ class ChatService:
                 proposal_id = turn.proposal_id
                 text = turn.final_text
             text = text or "（这一轮没有输出）"
+            payload: dict[str, Any] = {}
+            if proposal_id:
+                payload["proposal_id"] = proposal_id
+            # 思考与工具调用随消息一起落库：刷新页面后仍能回看这一轮怎么想的、动了哪些工具
+            trace_payload = trace.payload()
+            if trace_payload:
+                payload["trace"] = trace_payload
             assistant = self._store.add_message(
                 session_id=session_id,
                 kind=KIND_ASSISTANT,
                 content=text,
                 run_id=run_id,
-                payload={"proposal_id": proposal_id} if proposal_id else None,
+                payload=payload or None,
             )
             self._publish(
                 "chat.finished",
@@ -154,6 +188,7 @@ class ChatService:
                     "message_id": str(assistant.id),
                     "text": text,
                     "proposal_id": proposal_id,
+                    "trace": trace_payload,
                     "framework_status": check_framework(self._project_dir)[0],
                 },
                 session_id,
@@ -273,7 +308,9 @@ class ChatService:
     def _forward(self, run_id: str, event: dict[str, Any], session_id: str) -> None:
         """把运行时事件转成对外事件；工具结果截断，避免事件流被长输出撑爆。"""
         kind = event.get("kind")
-        if kind == "message.delta":
+        if kind == "thinking.delta":
+            self._publish("chat.thinking", run_id, {"text": event.get("content") or ""}, session_id)
+        elif kind == "message.delta":
             self._publish("chat.delta", run_id, {"text": event.get("content") or ""}, session_id)
         elif kind == "tool.call":
             self._publish(
@@ -312,6 +349,52 @@ class ChatService:
             "chat.failed", run_id, {"error": str(exc), "kind": kind, "message_id": message_id},
             session_id,
         )
+
+
+class _Trace:
+    """一轮运行中「想了什么、动了哪些工具」的有序记录。
+
+    只存给人看的精简形态：连续的思维链合并成一步，工具按调用顺序记录结果。
+    随助手消息一起落库，刷新页面后仍能回看这一轮的过程。
+    """
+
+    def __init__(self) -> None:
+        self._steps: list[dict[str, Any]] = []
+
+    def record(self, event: dict[str, Any]) -> None:
+        kind = event.get("kind")
+        if kind == "thinking.delta":
+            text = str(event.get("content") or "")
+            if not text:
+                return
+            if self._steps and self._steps[-1]["kind"] == "thinking":
+                self._steps[-1]["text"] += text
+            else:
+                self._steps.append({"kind": "thinking", "text": text})
+        elif kind == "tool.call":
+            self._steps.append(
+                {
+                    "kind": "tool",
+                    "name": event.get("name"),
+                    "arguments": event.get("arguments") or {},
+                }
+            )
+        elif kind == "tool.result":
+            name = event.get("name")
+            for step in reversed(self._steps):
+                if step["kind"] == "tool" and step["name"] == name and "result" not in step:
+                    step["result"] = _clip(str(event.get("result") or ""), 2000)
+                    break
+
+    def payload(self) -> dict[str, Any]:
+        """转成落库结构；思维链过长截断，避免一条消息把库撑大。"""
+        steps: list[dict[str, Any]] = []
+        for step in self._steps:
+            if step["kind"] == "thinking":
+                steps.append({"kind": "thinking", "text": _clip(step["text"].strip(), 4000)})
+            else:
+                steps.append(step)
+        return {"steps": steps} if steps else {}
 
 
 def _to_langchain(history: list[dict[str, str]], *, fallback: Message) -> list[BaseMessage]:

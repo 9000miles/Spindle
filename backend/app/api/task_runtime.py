@@ -127,6 +127,23 @@ def lesson_for(project_id: str) -> LessonService:
     return service
 
 
+def recover_all(settings: Settings, projects: ProjectService) -> dict[str, list[str]]:
+    """启动时把各项目残留的 running 任务接着跑；返回 project_id -> 恢复的任务 id。
+
+    单个项目恢复失败不能拖垮整个服务启动，所以逐个兜住异常并跳过。
+    """
+    recovered: dict[str, list[str]] = {}
+    for project in projects.list():
+        try:
+            dispatcher = dispatcher_for(project.id, settings=settings, projects=projects)
+            ids = dispatcher.recover()
+        except Exception:  # noqa: BLE001 - 项目损坏或框架未就绪时跳过，下次启动再试
+            continue
+        if ids:
+            recovered[project.id] = ids
+    return recovered
+
+
 def reset() -> None:
     """仅供测试清空注册表。"""
     with _GUARD:
@@ -136,4 +153,11 @@ def reset() -> None:
         _LESSONS.clear()
 
 
-__all__ = ["dispatcher_for", "lesson_for", "reset", "review_for", "supervision_for"]
+__all__ = [
+    "dispatcher_for",
+    "lesson_for",
+    "recover_all",
+    "reset",
+    "review_for",
+    "supervision_for",
+]

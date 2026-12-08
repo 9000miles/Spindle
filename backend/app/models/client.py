@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from langchain_core.outputs import ChatGenerationChunk
 from langchain_openai import ChatOpenAI
 
 from app.models.config import ResolvedModel
@@ -17,9 +18,45 @@ PING_TIMEOUT = 20.0
 CHAT_TIMEOUT = 120.0
 
 
-def to_chat_model(model: ResolvedModel, timeout: float = CHAT_TIMEOUT) -> ChatOpenAI:
+class SpindleChatOpenAI(ChatOpenAI):
+    """保留厂商非标准字段 `reasoning_content` 的 ChatOpenAI。
+
+    langchain_openai 明确只认 OpenAI 官方字段，会把 DeepSeek/智谱等流式返回的
+    思维链丢掉，前端就看不到模型在想什么。这里只做一件事：把每个增量块里的
+    reasoning_content 挂回 additional_kwargs，交给上层事件流转发。
+    """
+
+    def _convert_chunk_to_generation_chunk(
+        self,
+        chunk: dict,
+        default_chunk_class: type,
+        base_generation_info: dict | None,
+    ) -> ChatGenerationChunk | None:
+        generation = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info
+        )
+        reasoning = _reasoning_delta(chunk)
+        if generation is not None and reasoning:
+            generation.message.additional_kwargs["reasoning_content"] = reasoning
+        return generation
+
+
+def _reasoning_delta(chunk: dict) -> str:
+    """取一个流式块里的思维链增量；不同厂商字段位置略有差异。"""
+    choices = chunk.get("choices") or (chunk.get("chunk") or {}).get("choices") or ()
+    if not choices:
+        return ""
+    delta = choices[0].get("delta") or {}
+    for key in ("reasoning_content", "reasoning"):
+        value = delta.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def to_chat_model(model: ResolvedModel, timeout: float = CHAT_TIMEOUT) -> SpindleChatOpenAI:
     """按解析结果构造 Chat 模型；运行时与试连共用这一处，避免两套参数。"""
-    return ChatOpenAI(
+    return SpindleChatOpenAI(
         model=model.model,
         base_url=model.base_url,
         api_key=model.api_key,

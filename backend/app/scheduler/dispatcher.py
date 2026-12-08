@@ -2,8 +2,11 @@
 
 异角色并行用线程、写冲突靠 PathLocks 排队、总指挥派活时自己标执行时机。
 M2 补上资源统筹屏障：依赖任务全 accepted 才放行（等齐），执行期按写路径锁定。
-刻意不做数据库队列轮询：本地单用户，重启后不自动恢复 running
-是可接受的，写纸条排队只会多一层用不上的机制。
+不做数据库队列轮询；但进程重启后库里残留的 running 任务必须接着干，
+由启动时的 recover() 重新起线程（见 main 的 lifespan）。
+
+取消只改状态、不等线程：Python 线程杀不掉，正在跑的模型调用会自然结束，
+其提交结果因状态已是 cancelled 被丢弃（见 _run 的终态检查）。
 
 任务提交后的验收、复盘后的重新调度都不归调度层管：通过 on_submitted / on_decided
 回调交给编排层。调度层只认领域层的 Task，回调在 API 层接线，避免下层依赖上层。
@@ -16,14 +19,16 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from app.bootstrap.schema import Framework, load_framework
+from app.bootstrap.schema import Framework, FrameworkError, load_framework
 from app.domain.task import (
     DISPATCH_NOW,
     ASSIGNED,
     BLOCKED,
+    CANCELLED,
     REWORK,
     RUNNING,
     SUBMITTED,
+    TERMINAL,
     Task,
     TaskError,
 )
@@ -114,6 +119,53 @@ class TaskDispatcher:
         """复盘决定返工后重新起运行；绕过 dispatch_mode，返工必须立刻执行。"""
         return self._start(task, load_framework(self._project_dir))
 
+    def cancel(self, task_id: str, *, reason: str = "", decided_by: str = "human") -> Task:
+        """人取消任务：只改状态、不等线程。
+
+        正在跑的模型调用杀不掉，它的提交会在 _run 里因状态已是 cancelled 被丢弃，
+        所以这里立即返回，界面不用等一次模型调用跑完。
+        """
+        task = self._tasks.get(self._project_id, task_id)
+        if task is None:
+            raise DispatcherError(f"任务不存在：{task_id}")
+        if task.state in TERMINAL:
+            raise DispatcherError(f"任务已是终态（{task.state}），无法取消")
+        moved = self._tasks.transition(
+            project_id=self._project_id,
+            task_id=task_id,
+            target=CANCELLED,
+            actor_type="human",
+            actor_id=decided_by,
+            reason=reason or "人取消任务",
+        )
+        self._events.append(
+            project_id=self._project_id,
+            task_id=task_id,
+            type="task.cancelled",
+            actor_type="human",
+            actor_id=decided_by,
+            payload={"reason": reason},
+        )
+        self._publish(
+            self._project_id, "task.cancelled", task_id,
+            {"task_id": task_id, "title": moved.title, "reason": reason},
+        )
+        with self._guard:
+            self._waiting.discard(task_id)
+        return moved
+
+    def recover(self) -> list[str]:
+        """进程重启后把库里残留的 running 任务接着跑；返回恢复的任务 id。
+
+        崩溃/断电时线程随进程一起没了，但库里状态仍是 running。启动时重起线程即可，
+        不必把任务判失败：角色本来就没提交过结果，从头再跑一遍是正确语义。
+        """
+        recovered: list[str] = []
+        for task in self._tasks.list(self._project_id, state=RUNNING):
+            if self._start(task, load_framework(self._project_dir), resume=True):
+                recovered.append(task.id)
+        return recovered
+
     def release_ready(self) -> None:
         """放行等待中的任务：依赖已验收后起运行。
 
@@ -142,9 +194,9 @@ class TaskDispatcher:
         )
         return False
 
-    def _start(self, task: Task, framework: Framework) -> bool:
+    def _start(self, task: Task, framework: Framework, *, resume: bool = False) -> bool:
         # 屏障：依赖任务全 accepted 才放行，没齐就拦住，绝不带着未完成依赖开工。
-        if not self._tasks.deps_ready(self._project_id, task.id):
+        if not resume and not self._tasks.deps_ready(self._project_id, task.id):
             return self._defer(task, "依赖任务尚未全部验收通过")
 
         with self._guard:
@@ -155,14 +207,14 @@ class TaskDispatcher:
 
         thread = threading.Thread(
             target=self._run,
-            args=(task.id, run_id, framework),
+            args=(task.id, run_id, framework, resume),
             name=f"task-{run_id}",
             daemon=True,
         )
         thread.start()
         return True
 
-    def _run(self, task_id: str, run_id: str, framework: Framework) -> None:
+    def _run(self, task_id: str, run_id: str, framework: Framework, resume: bool = False) -> None:
         """后台线程主体：申请写锁 → 起运行 → 提交状态 → 释放锁，异常都要可见。"""
         task = self._tasks.get(self._project_id, task_id)
         role = framework.role(task.assignee_role_id or "") if task else None
@@ -179,13 +231,15 @@ class TaskDispatcher:
                 project_model=model_config.read_project_model_field(self._project_dir),
                 role_model=role.definition.get("model") or "inherit",
             )
-            self._tasks.transition(
-                project_id=self._project_id,
-                task_id=task.id,
-                target=RUNNING,
-                actor_type="system",
-                reason="开始执行",
-            )
+            # 恢复运行的任务本来就停在 running，再迁一次是非法自环，跳过。
+            if not resume:
+                self._tasks.transition(
+                    project_id=self._project_id,
+                    task_id=task.id,
+                    target=RUNNING,
+                    actor_type="system",
+                    reason="开始执行",
+                )
             self._publish(self._project_id, "task.started", run_id, {"task_id": task.id})
 
             write_paths = _write_paths(role.definition)
@@ -206,6 +260,14 @@ class TaskDispatcher:
                 role_id=task.assignee_role_id or "",
                 on_event=lambda event: self._forward(task.id, run_id, event),
             )
+            # 线程杀不掉，取消后模型还会跑完；这时的结果必须丢弃，不能把 cancelled 拉回 submitted/blocked。
+            latest = self._tasks.get(self._project_id, task.id)
+            if latest is None or latest.state == CANCELLED:
+                self._publish(
+                    self._project_id, "task.discarded", run_id,
+                    {"task_id": task.id, "reason": "任务已取消，丢弃本轮结果"},
+                )
+                return
             if not turn.submitted:
                 raise DispatcherError("角色没有调用 submit_result，任务未提交")
 
@@ -296,6 +358,14 @@ class TaskDispatcher:
             self._publish(self._project_id, "task.tool", run_id, {"task_id": task_id, "tool": event.get("name"), "result": str(event.get("result") or "")[:4000]})
 
     def _block(self, task: Task, run_id: str, reason: str) -> None:
+        # 已取消的任务不再改状态：取消是人拍的板，运行失败不能覆盖它
+        latest = self._tasks.get(self._project_id, task.id)
+        if latest is not None and latest.state == CANCELLED:
+            self._publish(
+                self._project_id, "task.discarded", run_id,
+                {"task_id": task.id, "reason": "任务已取消，丢弃本轮结果"},
+            )
+            return
         try:
             self._tasks.transition(
                 project_id=self._project_id,

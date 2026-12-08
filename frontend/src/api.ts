@@ -144,6 +144,8 @@ export interface Task {
   dispatch_text: string
   summary: string
   artifact_paths: string[]
+  /** 派单人：总指挥或角色 id，取消任务时按它通知。 */
+  dispatched_by: string
   created_at: string
   updated_at: string
 }
@@ -192,12 +194,17 @@ export interface SupervisionDraft {
 
 export type MessageKind = 'user' | 'assistant' | 'system'
 
+/** 一轮运行的过程记录：思维链与工具调用按发生顺序排。 */
+export type TraceStep =
+  | { kind: 'thinking'; text: string }
+  | { kind: 'tool'; name: string; arguments: Record<string, unknown>; result?: string }
+
 export interface ChatMessage {
   id: string
   kind: MessageKind
   content: string
   run_id: string | null
-  /** who/who_title 供群聊逐条回复显示角色名；kind 标记主持消息。 */
+  /** who/who_title 供群聊逐条回复显示角色名；kind 标记主持消息；trace 是这一轮的过程记录。 */
   payload: {
     proposal_id?: string
     error?: string
@@ -205,6 +212,8 @@ export interface ChatMessage {
     who_title?: string
     kind?: string
     role_id?: string
+    task_title?: string
+    trace?: { steps: TraceStep[] }
   } | null
   created_at: string
 }
@@ -387,6 +396,12 @@ export const api = {
     request<{ task_id: string; state: string } | { error: string }>(
       `/api/projects/${projectId}/tasks/${taskId}/reject`,
       { method: 'POST', ...json({ reason }) },
+    ),
+
+  cancelTask: (projectId: string, taskId: string, reason = '') =>
+    request<{ task_id: string; state: string } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/cancel?reason=${encodeURIComponent(reason)}`,
+      { method: 'POST' },
     ),
 
   getSupervision: (projectId: string, taskId: string) =>

@@ -1,17 +1,19 @@
 /** 一条对话会话的状态：历史、SSE 增量、发送。总指挥与角色共用，仅 sessionType 不同。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type ChatEvent, type ChatMessage } from '../api'
+import { api, type ChatEvent, type ChatMessage, type TraceStep } from '../api'
 
 export interface ToolStep {
   name: string
   arguments: Record<string, unknown>
   result?: string
 }
+export type { TraceStep }
 export interface Live {
   text: string
+  thinking: string
   tools: ToolStep[]
 }
-const EMPTY: Live = { text: '', tools: [] }
+const EMPTY: Live = { text: '', thinking: '', tools: [] }
 
 /** 结果事件回落到最后一个同名未完成的工具调用上。 */
 function applyTool(current: Live, payload: Record<string, any>): Live {
@@ -122,6 +124,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
         setLive(EMPTY)
       } else if (event.type === 'chat.delta') {
         setLive((current) => ({ ...current, text: current.text + (payload.text ?? '') }))
+      } else if (event.type === 'chat.thinking') {
+        setLive((current) => ({ ...current, thinking: current.thinking + (payload.text ?? '') }))
       } else if (event.type === 'chat.tool') {
         setLive((current) => applyTool(current, payload))
       } else if (event.type === 'chat.sync') {
@@ -147,12 +151,16 @@ export function useChatSession(projectId: string, sessionType: string, members: 
       } else if (event.type === 'chat.finished') {
         // 群聊正文已由 chat.turn 逐条推送，finished 只关灯，不追加空消息。
         if (payload.message_id || payload.text) {
+          const trace = payload.trace as { steps: TraceStep[] } | undefined
           append({
             id: String(payload.message_id ?? event.id),
             kind: 'assistant',
             content: String(payload.text ?? ''),
             run_id: event.run_id,
-            payload: payload.proposal_id ? { proposal_id: String(payload.proposal_id) } : null,
+            payload: {
+              ...(payload.proposal_id ? { proposal_id: String(payload.proposal_id) } : {}),
+              ...(trace?.steps?.length ? { trace } : {}),
+            },
             created_at: event.created_at,
           })
         }

@@ -47,6 +47,8 @@ export default function TaskDetailPage() {
   const [actionNote, setActionNote] = useState<string | null>(null)
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
+  const [cancelling, setCancelling] = useState(false)
+  const [cancelReason, setCancelReason] = useState('')
   const [review, setReview] = useState<ReviewDetail | null>(null)
   const supervising = task?.state === 'supervising'
   const [supervision, setSupervision] = useState<SupervisionDetail | null>(null)
@@ -140,6 +142,27 @@ export default function TaskDetailPage() {
     }
   }
 
+  async function cancelTask() {
+    setBusy(true)
+    setActionError(null)
+    setActionNote(null)
+    try {
+      const result = await api.cancelTask(projectId, taskId, cancelReason)
+      if ('error' in result) {
+        setActionError(new Error(result.error))
+      } else {
+        setActionNote('已取消，派单人已收到通知。')
+        setCancelling(false)
+        setCancelReason('')
+        reload()
+      }
+    } catch (cause) {
+      setActionError(cause)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function decide(accept: boolean) {
     setBusy(true)
     setActionError(null)
@@ -176,10 +199,15 @@ export default function TaskDetailPage() {
           <span className="label">任务详情</span>
           <h1 className="page-title">{task?.title ?? taskId}</h1>
         </div>
-        {task && task.state === 'assigned' ? (
+        {task && task.state !== 'accepted' && task.state !== 'cancelled' && task.state !== 'escalated' ? (
           <div className="page-actions">
-            <Button variant="primary" onClick={start} disabled={busy}>
-              {busy ? '放行中…' : '手动放行'}
+            {task.state === 'assigned' ? (
+              <Button variant="primary" onClick={start} disabled={busy}>
+                {busy ? '放行中…' : '手动放行'}
+              </Button>
+            ) : null}
+            <Button variant="danger" onClick={() => setCancelling(true)} disabled={busy || cancelling}>
+              取消任务
             </Button>
           </div>
         ) : null}
@@ -187,6 +215,27 @@ export default function TaskDetailPage() {
 
       <ErrorNote error={error ?? actionError ?? (data && 'error' in data ? new Error(data.error) : null)} />
       {actionNote ? <p className="note">{actionNote}</p> : null}
+      {cancelling ? (
+        <Panel title="取消任务">
+          <label className="field">
+            <span className="label">取消原因（可选，会发给派单人）</span>
+            <textarea
+              value={cancelReason}
+              onChange={(event) => setCancelReason(event.target.value)}
+              rows={3}
+              placeholder="例如：方向变了，先别做这个"
+            />
+          </label>
+          <div className="review-actions">
+            <Button variant="danger" onClick={cancelTask} disabled={busy}>
+              {busy ? '取消中…' : '确认取消'}
+            </Button>
+            <Button onClick={() => { setCancelling(false); setCancelReason('') }} disabled={busy}>
+              返回
+            </Button>
+          </div>
+        </Panel>
+      ) : null}
 
       {loading && !data ? (
         <p className="empty">载入中…</p>

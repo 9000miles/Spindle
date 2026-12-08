@@ -28,6 +28,7 @@ from app.domain.chat import (
     normalize_session_type,
 )
 from app.domain.project_service import ProjectService
+from app.domain.task import Task
 from app.orchestrator.chat import ChatService
 from app.orchestrator.proposals import ProposalService
 from app.orchestrator.runs import ActiveRuns, RunBusy
@@ -98,6 +99,16 @@ def _service(
     settings: Settings = Depends(get_settings),
     projects: ProjectService = Depends(get_projects),
 ) -> ChatService:
+    return build_service(project_id, session_type, settings, projects)
+
+
+def build_service(
+    project_id: str,
+    session_type: str,
+    settings: Settings,
+    projects: ProjectService,
+) -> ChatService:
+    """按项目组装一轮对话服务；依赖注入与非请求场景（取消任务通知）共用。"""
     project_dir = projects.resolve_dir(project_id)
     session_type = normalize_session_type(session_type)
     from app.api.task_runtime import dispatcher_for  # 延迟导入：注册表依赖本模块的 publish
@@ -132,6 +143,41 @@ def _service(
         on_done=done_for,
         session_type=session_type,
     )
+
+
+def notify_task_cancelled(project_id: str, *, task: Task, reason: str) -> str | None:
+    """任务被人取消：通知「派这个任务的人」，让它重新规划或问人为什么取消。
+
+    派单人是总指挥（"commander"）就进总指挥会话，是某个角色就进该角色会话。
+    返回本轮 run_id；对方正忙时只落消息、不起运行，返回 None。
+    """
+    if _settings is None:  # pragma: no cover - configure 一定先于任何请求
+        return None
+    from app.domain.chat import role_session_type
+
+    dispatcher = task.dispatched_by or SESSION_COMMANDER
+    session_type = (
+        SESSION_COMMANDER if dispatcher == SESSION_COMMANDER else role_session_type(dispatcher)
+    )
+    content = (
+        f"[系统] 你派出的任务「{task.title}」已被用户取消。"
+        + (f"用户给的原因：{reason}。" if reason.strip() else "")
+        + "请重新规划这个任务接下来怎么办；如果取消原因不清楚，先问用户觉得哪里不妥。"
+    )
+    extra = {"kind": "task_cancelled", "task_title": task.title}
+    service = build_service(project_id, session_type, _settings, ProjectService(_settings))
+    run_id = new_run_id()
+    try:
+        _active.start(project_id, run_id, session_type)
+    except RunBusy:
+        service.note(content, extra=extra)  # 正忙：通知留着，对方下次说话时能看到
+        return None
+    try:
+        service.send(content, run_id=run_id, extra=extra)
+    except Exception:
+        _active.finish(project_id, run_id, session_type)
+        raise
+    return run_id
 
 
 def _validate_session(project_dir: Path, session_type: str) -> str:

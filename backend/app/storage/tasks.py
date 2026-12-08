@@ -41,8 +41,12 @@ class TaskStore:
         task_id: str | None = None,
         dispatch_mode: str | None = None,
         dispatch_text: str = "",
+        dispatched_by: str = "commander",
     ) -> Task:
-        """建任务；初始状态是 created，指派是单独的迁移。"""
+        """建任务；初始状态是 created，指派是单独的迁移。
+
+        dispatched_by 记派单人（总指挥或某个角色 id）：取消任务时通知要送到它那里。
+        """
         clean_title = normalize_title(title)
         clean_criteria = normalize_criteria(acceptance_criteria)
         mode = normalize_dispatch_mode(dispatch_mode)
@@ -54,8 +58,8 @@ class TaskStore:
                 """INSERT INTO tasks
                    (id, project_id, title, state, assignee_role_id, reviewer_role_id,
                     acceptance_criteria, dispatch_text, dispatch_mode, parent_task_id,
-                    artifact_paths, summary, attempt, created_at, updated_at)
-                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, ?, '[]', '', 1, ?, ?)""",
+                    artifact_paths, summary, attempt, dispatched_by, created_at, updated_at)
+                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, ?, '[]', '', 1, ?, ?, ?)""",
                 (
                     new_id,
                     project_id,
@@ -66,6 +70,7 @@ class TaskStore:
                     dispatch_text,
                     mode,
                     parent_task_id,
+                    dispatched_by or "commander",
                     stamp,
                     stamp,
                 ),
@@ -298,6 +303,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         artifact_paths=tuple(json.loads(row["artifact_paths"] or "[]")),
         summary=row["summary"],
         attempt=int(row["attempt"]),
+        dispatched_by=row["dispatched_by"] if "dispatched_by" in row.keys() else "commander",
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )

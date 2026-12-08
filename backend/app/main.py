@@ -21,6 +21,7 @@ from app.api import organization as organization_api
 from app.api import tasks as tasks_api
 from app.api import projects as projects_api
 from app.api import proposals as proposals_api
+from app.api import task_runtime
 from app.api.deps import get_projects, get_settings
 from app.api.security import is_allowed_origin, is_local_host
 from app.bootstrap.schema import FrameworkError
@@ -28,6 +29,7 @@ from app.core.config import Settings, load_settings
 from app.core.db import init_db
 from app.domain.chat import ChatError
 from app.domain.project import ProjectError
+from app.domain.project_service import ProjectService
 from app.domain.proposal import ProposalError
 from app.models.config import ModelNotConfigured
 from app.orchestrator.bootstrap import BootstrapError
@@ -42,6 +44,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_db(resolved.state_db).close()
         # 对话在后台线程跑，需要主循环才能把事件投递给 SSE 订阅者
         chat_api.configure(resolved, asyncio.get_running_loop())
+        # 上次崩溃/断电时残留的 running 任务在这里接着跑，线程不需要请求上下文
+        task_runtime.recover_all(resolved, ProjectService(resolved))
         yield
 
     app = FastAPI(title="Spindle", version=__version__, lifespan=lifespan)

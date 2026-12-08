@@ -80,6 +80,8 @@ class Task:
     artifact_paths: tuple[str, ...] = ()
     summary: str = ""
     attempt: int = 1
+    # 派单人：总指挥（"commander"）或某个角色 id；取消任务时通知送到它那里
+    dispatched_by: str = "commander"
     created_at: str = ""
     updated_at: str = ""
 
