@@ -14,10 +14,12 @@ export default function ProposalPage() {
     [proposalId],
   )
   // action 记录进行中的操作，避免批准/驳回共享 busy 导致按钮文案串味
-  const [action, setAction] = useState<'approve' | 'reject' | null>(null)
+  const [action, setAction] = useState<'approve' | 'reject' | 'edit-apply' | null>(null)
   const [decided, setDecided] = useState(false)
   const [note, setNote] = useState<string | null>(null)
   const [actionError, setActionError] = useState<unknown>(null)
+  // 编辑态：按 path 保存人改过的内容；未打开编辑时为 null。
+  const [editing, setEditing] = useState<Record<string, string> | null>(null)
 
   // 同一路由组件在 proposalId 变化时复用实例，必须手动清掉上一个提案的处理状态。
   useEffect(() => {
@@ -25,6 +27,7 @@ export default function ProposalPage() {
     setDecided(false)
     setNote(null)
     setActionError(null)
+    setEditing(null)
   }, [proposalId])
 
   async function decide(approve: boolean) {
@@ -43,6 +46,34 @@ export default function ProposalPage() {
     } finally {
       setAction(null)
     }
+  }
+
+  /** 人编辑后直接确认：先保存编辑内容，再批准落盘；中间不弹重新生成的 diff。 */
+  async function editAndApply() {
+    if (!data || !editing) return
+    setAction('edit-apply')
+    setActionError(null)
+    setNote(null)
+    try {
+      const files = data.files.map((file) => ({ path: file.path, content: editing[file.path] ?? file.content }))
+      await api.editProposal(proposalId, files)
+      await api.approveProposal(proposalId)
+      setDecided(true)
+      setNote('已保存修改并应用')
+      setEditing(null)
+      reload()
+    } catch (cause) {
+      setActionError(cause)
+    } finally {
+      setAction(null)
+    }
+  }
+
+  function openEditor() {
+    if (!data) return
+    setNote(null)
+    setActionError(null)
+    setEditing(Object.fromEntries(data.files.map((file) => [file.path, file.content])))
   }
 
   const pending = data?.status === 'pending'
@@ -64,7 +95,16 @@ export default function ProposalPage() {
         </div>
         <div className="page-actions">
           {data ? <StatusDot status={data.status} /> : null}
-          {pending ? (
+          {pending && editing ? (
+            <>
+              <Button disabled={busy} onClick={() => setEditing(null)}>
+                放弃编辑
+              </Button>
+              <Button variant="primary" disabled={busy} onClick={editAndApply}>
+                {action === 'edit-apply' ? '保存并应用中…' : '保存并应用'}
+              </Button>
+            </>
+          ) : pending ? (
             <>
               <Button
                 variant="danger"
@@ -72,6 +112,9 @@ export default function ProposalPage() {
                 onClick={() => decide(false)}
               >
                 {action === 'reject' ? '驳回中…' : decided ? '已处理' : '驳回'}
+              </Button>
+              <Button disabled={busy || decided} onClick={openEditor}>
+                编辑
               </Button>
               <Button
                 variant="primary"
@@ -106,8 +149,28 @@ export default function ProposalPage() {
             <span className="label">{data.file_paths.length} 个文件</span>
           </div>
 
-          <Panel title="变更内容">
-            {data.diff ? (
+          <Panel title={editing ? '编辑文件内容' : '变更内容'}>
+            {editing ? (
+              <>
+                <p className="prop-hint">直接修改文件内容，点「保存并应用」后落盘，不再重新展示 diff。</p>
+                {data.files.map((file) => (
+                  <div key={file.path} className="file">
+                    <span className="label mono">{file.path}</span>
+                    <textarea
+                      className="file-edit mono"
+                      value={editing[file.path] ?? file.content}
+                      onChange={(event) =>
+                        setEditing((current) =>
+                          current ? { ...current, [file.path]: event.target.value } : current,
+                        )
+                      }
+                      spellCheck={false}
+                      rows={12}
+                    />
+                  </div>
+                ))}
+              </>
+            ) : data.diff ? (
               <pre className="diff mono">
                 {data.diff.split('\n').map((line, index) => (
                   <span
@@ -127,15 +190,17 @@ export default function ProposalPage() {
             )}
           </Panel>
 
-          <details className="files">
-            <summary className="label">完整文件内容</summary>
-            {data.files.map((file) => (
-              <div key={file.path} className="file">
-                <span className="label mono">{file.path}</span>
-                <pre className="mono">{file.content}</pre>
-              </div>
-            ))}
-          </details>
+          {!editing ? (
+            <details className="files">
+              <summary className="label">完整文件内容</summary>
+              {data.files.map((file) => (
+                <div key={file.path} className="file">
+                  <span className="label mono">{file.path}</span>
+                  <pre className="mono">{file.content}</pre>
+                </div>
+              ))}
+            </details>
+          ) : null}
         </>
       )}
     </>

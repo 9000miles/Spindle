@@ -248,6 +248,12 @@ export const api = {
 
   getProposal: (id: string) => request<ProposalDetail>(`/api/proposals/${id}`),
 
+  editProposal: (id: string, files: { path: string; content: string }[]) =>
+    request<ProposalDetail>(`/api/proposals/${id}`, {
+      method: 'PATCH',
+      ...json({ files }),
+    }),
+
   approveProposal: (id: string) =>
     request<ProposalDetail>(`/api/proposals/${id}/approve`, { method: 'POST', ...json({ decided_by: 'human' }) }),
 
