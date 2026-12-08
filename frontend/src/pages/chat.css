@@ -31,6 +31,7 @@
 .chat-meta { display: flex; align-items: center; gap: 14px; }
 .run-state { font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; color: var(--faint); }
 .run-state.running { color: var(--ok); }
+.run-state.disconnected { color: var(--warn, #e0a030); }
 
 /* 编排提示条：告诉用户消息先过总指挥，谁回复由它决定。 */
 .orch-bar {
@@ -112,7 +113,8 @@
   font-size: 14px;
   line-height: 1.55;
 }
-.composer textarea:focus { outline: none; border-color: var(--accent-deep); }
+.composer textarea:focus { border-color: var(--accent-deep); }
+.composer textarea:focus:not(:focus-visible) { outline: none; }
 .composer textarea::placeholder { color: var(--faint); }
 .composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 

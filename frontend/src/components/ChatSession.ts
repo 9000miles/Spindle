@@ -38,11 +38,16 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [model, setModel] = useState<string | null>(null)
+  const [connected, setConnected] = useState(true)
+  // load 完成时对应的会话类型；建群补发要靠它确认新会话已就绪，避免发到旧会话
+  const [loadedType, setLoadedType] = useState<string | null>(null)
 
   const cursor = useRef(0)
   // 事件流是项目级的，靠 run_id 把别的会话（总指挥/各角色）的事件挡在外面
   const runIds = useRef<Set<string>>(new Set())
   const bottom = useRef<HTMLDivElement | null>(null)
+  const membersRef = useRef(members)
+  membersRef.current = members
 
   const append = useCallback((message: ChatMessage) => {
     setMessages((current) =>
@@ -53,6 +58,10 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const load = useCallback(async () => {
     setLoading(true)
     setReady(false)
+    // 切换会话时清掉上一会话的运行态，避免草稿/报错/标记轨串台
+    setLive(EMPTY)
+    setRunning(false)
+    setError(null)
     runIds.current.clear()
     try {
       const [history, run] = await Promise.all([
@@ -61,7 +70,10 @@ export function useChatSession(projectId: string, sessionType: string, members: 
       ])
       setMessages(history.messages)
       history.messages.forEach((message) => {
-        if (message.run_id) runIds.current.add(message.run_id)
+        // 同步提示落在总指挥会话却带角色 run_id，收录会把角色正文事件也放进白名单
+        if (message.run_id && message.payload?.kind !== 'orchestration_sync') {
+          runIds.current.add(message.run_id)
+        }
       })
       cursor.current = history.cursor
       setRunning(Boolean(run.run))
@@ -71,6 +83,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     } finally {
       setLoading(false)
       setReady(true)
+      setLoadedType(sessionType)
     }
   }, [projectId, sessionType])
 
@@ -90,6 +103,9 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   useEffect(() => {
     if (!ready) return
     const source = new EventSource(api.streamUrl(projectId, cursor.current))
+
+    source.onopen = () => setConnected(true)
+    source.onerror = () => setConnected(false)
 
     source.onmessage = (event) => {
       const data = JSON.parse(event.data) as ChatEvent
@@ -119,7 +135,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
           kind: 'system',
           content: String(payload.text ?? ''),
           run_id: event.run_id,
-          payload: null,
+          // 保留标记，刷新时 load 才能跳过同步提示的 run_id，不把角色正文放进白名单
+          payload: { kind: 'orchestration_sync', role_id: String(payload.role_id ?? '') },
           created_at: event.created_at,
         })
       } else if (event.type === 'chat.turn') {
@@ -167,15 +184,16 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     bottom.current?.scrollIntoView({ block: 'end' })
   }, [messages, live, running])
 
-  const send = useCallback(async () => {
-    const content = draft.trim()
+  const send = useCallback(async (overrideText?: string) => {
+    // 建群补发时正文已存进 pending，不走 draft；其余情况照常用输入框内容
+    const content = (overrideText ?? draft).trim()
     if (!content || running) return
     setError(null)
     setDraft('')
     setRunning(true)
     setLive(EMPTY)
     try {
-      const result = await api.sendMessage(projectId, content, sessionType, members)
+      const result = await api.sendMessage(projectId, content, sessionType, membersRef.current)
       runIds.current.add(result.run.id)
       append({
         id: result.message.id,
@@ -200,7 +218,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   }
 
   return {
-    messages, live, running, draft, setDraft, loading, ready, error, model,
+    messages, live, running, draft, setDraft, loading, ready, error, model, connected, loadedType,
     send, onKeyDown, bottom,
   }
 }

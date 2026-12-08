@@ -1,5 +1,5 @@
 /** 工作台：唯一主工作界面。默认与总指挥对话，从组织/任务钻入角色或群聊，面包屑返回。 */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useOutletContext, useParams } from 'react-router-dom'
 import { api, type Organization, type Project, type RoleNode, type Task } from '../api'
 import { useChatSession } from '../components/ChatSession'
@@ -45,6 +45,21 @@ export default function ChatPage() {
   const sendMembers = target?.groupId && !groupCreated ? target.members ?? [] : []
   const session = useChatSession(projectId, sessionType, sendMembers)
 
+  // 建群那一轮 target 尚未生效，不能直接 send（会发到旧会话）；记下内容与目标会话，等新会话加载完成后补发。
+  const pendingSend = useRef<{ type: string; text: string } | null>(null)
+  useEffect(() => {
+    const pending = pendingSend.current
+    if (
+      pending &&
+      pending.type === sessionType &&
+      session.loadedType === sessionType &&
+      !session.running
+    ) {
+      pendingSend.current = null
+      void session.send(pending.text)
+    }
+  }, [sessionType, session.loadedType, session.running, session.send])
+
   const enterRole = (role: RoleNode, from: 'org' | 'task' = 'org') => {
     setDrawer(null)
     setTarget({ role, from })
@@ -85,11 +100,15 @@ export default function ChatPage() {
       setGroupCreated(true)
     } else if (picked.length) {
       // 总指挥页 @ 了多人：新建群聊并带着成员首发。
-      setTarget({ groupId: groupId(), members: picked, from: 'group' })
+      const text = session.draft
+      const gid = groupId()
+      setTarget({ groupId: gid, members: picked, from: 'group' })
       setGroupCreated(false)
       setPicked([])
       setMentionOpen(false)
-      return // target 更新后下一轮由 session.send 发出，避免用旧的 sessionType
+      // 记下正文与目标会话类型，新会话加载完成后由上面的 effect 补发（避免用旧 sessionType 发出去）
+      pendingSend.current = { type: `group:${gid}`, text }
+      return
     }
     await session.send()
   }
@@ -136,6 +155,7 @@ export default function ChatPage() {
           <span className={session.running ? 'run-state running' : 'run-state'} aria-live="polite">
             {session.running ? '运行中' : '空闲'}
           </span>
+          {!session.connected ? <span className="run-state disconnected" title="与服务器的实时连接已断开，正在重试">连接中断</span> : null}
           <StatusDot status={project.framework} />
         </div>
       </header>
@@ -151,6 +171,7 @@ export default function ChatPage() {
       <div className="chat-body">
         <div className="chat-main">
           <MessageStream
+            key={sessionType}
             messages={session.messages}
             live={session.live}
             running={session.running}

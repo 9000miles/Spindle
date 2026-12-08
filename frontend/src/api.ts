@@ -139,6 +139,7 @@ export interface ChatMessage {
     who?: string
     who_title?: string
     kind?: string
+    role_id?: string
   } | null
   created_at: string
 }
