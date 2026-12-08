@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.chat import event_visible
 from app.core.config import Settings
 from app.main import create_app
 
@@ -26,6 +27,20 @@ def test_messages_and_current_run_accept_session_type(client: TestClient) -> Non
     assert client.get("/api/projects/demo/messages", params={"session_type": "role:dev"}).status_code == 200
     assert client.get("/api/projects/demo/chat").status_code == 200
     assert client.get("/api/projects/demo/chat", params={"session_type": "role:dev"}).status_code == 200
+
+
+def test_event_visible_filters_by_session() -> None:
+    """会话隔离核心规则：只放行本会话与无归属事件，别会话正文挡掉。"""
+    mine = {"session_id": "sess_a"}
+    theirs = {"session_id": "sess_b"}
+    system = {"session_id": None}
+    assert event_visible(mine, "sess_a")
+    assert not event_visible(theirs, "sess_a")
+    assert event_visible(system, "sess_a")  # 无归属系统事件（如编排同步）放行
+    # 冷启动：会话尚未建立时只放行无归属事件，别会话正文不能漏进来。
+    assert not event_visible(mine, None)
+    assert not event_visible(theirs, None)
+    assert event_visible(system, None)
 
 
 def test_project_list_has_card_aggregates(client: TestClient) -> None:

@@ -29,20 +29,25 @@ class EventStore:
         actor_type: str = "commander",
         actor_id: str | None = None,
         run_id: str | None = None,
+        session_id: str | None = None,
         task_id: str | None = None,
         payload: dict[str, Any] | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """写一条事件并返回它（含自增 id，前端拿它当游标）。"""
+        """写一条事件并返回它（含自增 id，前端拿它当游标）。
+
+        session_id 标记归属会话；前端 SSE 据此过滤，不再靠 run_id 反推。
+        """
         stamp = now_iso()
         conn = init_db(self._db_path)
         try:
             cursor = conn.execute(
                 """INSERT INTO events
-                   (project_id, task_id, run_id, type, actor_type, actor_id, reason, payload, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (project_id, session_id, task_id, run_id, type, actor_type, actor_id, reason, payload, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     project_id,
+                    session_id,
                     task_id,
                     run_id,
                     type,
@@ -61,6 +66,7 @@ class EventStore:
             "id": event_id,
             "type": type,
             "project_id": project_id,
+            "session_id": session_id,
             "task_id": task_id,
             "run_id": run_id,
             "payload": payload or {},
@@ -108,6 +114,7 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
         "id": int(row["id"]),
         "type": row["type"],
         "project_id": row["project_id"],
+        "session_id": row["session_id"],
         "task_id": row["task_id"],
         "run_id": row["run_id"],
         "payload": _load(row["payload"]),

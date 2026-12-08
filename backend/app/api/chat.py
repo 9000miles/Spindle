@@ -62,12 +62,21 @@ def configure(settings: Settings, loop: asyncio.AbstractEventLoop) -> None:
     _settings = settings
 
 
-def publish(project_id: str, type_: str, run_id: str, payload: dict[str, Any]) -> None:
-    """后台线程调用：先落库再唤醒订阅者，保证轮询到终态时事件一定可重放。"""
+def publish(
+    project_id: str,
+    type_: str,
+    run_id: str,
+    payload: dict[str, Any],
+    session_id: str | None = None,
+) -> None:
+    """后台线程调用：先落库再唤醒订阅者，保证轮询到终态时事件一定可重放。
+
+    session_id 是事件的会话归属，前端 SSE 据此过滤；任务类事件没有会话，留空。
+    """
     if _settings is None:  # pragma: no cover - configure 一定先于发消息
         raise RuntimeError("对话模块尚未初始化")
     event = EventStore(_settings.state_db).append(
-        project_id=project_id, type=type_, run_id=run_id, payload=payload
+        project_id=project_id, type=type_, run_id=run_id, session_id=session_id, payload=payload
     )
     if _loop is None:
         return
@@ -104,8 +113,10 @@ def _service(
         else None
     )
 
-    def publish_for(type_: str, run_id: str, payload: dict[str, Any]) -> None:
-        publish(project_id, type_, run_id, payload)
+    def publish_for(
+        type_: str, run_id: str, payload: dict[str, Any], session_id: str | None = None
+    ) -> None:
+        publish(project_id, type_, run_id, payload, session_id=session_id)
 
     def done_for(run_id: str) -> None:
         _active.finish(project_id, run_id, session_type)
@@ -174,6 +185,7 @@ def send_message(
         raise
     return {
         "run": {"id": run_id, "status": "running"},
+        "session_id": session.id,
         "message": {
             "id": str(message.id),
             "kind": message.kind,
@@ -272,12 +284,15 @@ async def stream_events(
     request: Request,
     after: int = 0,
     run_id: str | None = None,
+    session_id: str | None = None,
     projects: ProjectService = Depends(get_projects),
     events: EventStore = Depends(_event_store),
 ) -> StreamingResponse:
     """SSE 事件流：先回放游标之后的存量事件，再推送新事件。
 
     游标优先取标准头 Last-Event-ID（浏览器重连会自动带），其次取 ?after=。
+    session_id 给定时只推该会话的事件：无归属的系统事件也放行，让总指挥页能收到
+    编排同步提示；其余会话的事件在服务端挡掉，前端不再自己维护 run_id 白名单。
     刻意不做 15 分钟上限：本地单用户，断了重连即可。
     """
     projects.get(project_id)
@@ -293,7 +308,8 @@ async def stream_events(
         try:
             for event in events.after(project_id, start):
                 last = event["id"]
-                yield _frame(event)
+                if event_visible(event, session_id):
+                    yield _frame(event)
             while True:
                 if await request.is_disconnected():
                     break
@@ -305,6 +321,8 @@ async def stream_events(
                 if event["id"] <= last:
                     continue
                 last = event["id"]
+                if not event_visible(event, session_id):
+                    continue
                 yield _frame(event)
                 if run_id and event.get("run_id") == run_id and event["type"] in (
                     "chat.finished",
@@ -325,10 +343,21 @@ async def stream_events(
     )
 
 
+def event_visible(event: dict[str, Any], session_id: str | None) -> bool:
+    """SSE 归属过滤：只放行本会话事件与无归属的系统事件。
+
+    session_id 为空（会话尚未建立）时只放行无归属事件，挡掉别会话的对话正文。
+    """
+    owner = event.get("session_id")
+    if session_id is None:
+        return owner is None
+    return owner is None or owner == session_id
+
+
 def _frame(event: dict[str, Any]) -> str:
     """帧里只放 id 与 data，事件类型在 JSON 里，前端统一走 onmessage。"""
     data = json.dumps(event, ensure_ascii=False)
     return f"id: {event['id']}\ndata: {data}\n\n"
 
 
-__all__ = ["configure", "publish", "router"]
+__all__ = ["configure", "event_visible", "publish", "router"]

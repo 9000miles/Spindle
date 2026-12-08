@@ -69,6 +69,7 @@ CREATE INDEX IF NOT EXISTS idx_runs_project ON runs (project_id, status);
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id TEXT NOT NULL,
+    session_id TEXT,
     task_id    TEXT,
     run_id     TEXT,
     type       TEXT NOT NULL,
@@ -178,5 +179,8 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN dispatch_text TEXT NOT NULL DEFAULT ''"
         )
+    # 会话隔离：老库的事件没有 session_id，补列后由新写入逐步填充；历史事件留空不归属任何会话。
+    if "session_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(events)")}:
+        conn.execute("ALTER TABLE events ADD COLUMN session_id TEXT")
     conn.commit()
     return conn

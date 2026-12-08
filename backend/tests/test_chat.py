@@ -99,14 +99,16 @@ def test_summaries_report_latest_message_per_session(store: ChatStore) -> None:
 
 def test_sync_notice_lands_only_in_commander_session(store: ChatStore, tmp_path: Path) -> None:
     """编排同步提示只落总指挥会话，角色会话看不到——总指挥页不显示角色正文。"""
-    published: list[tuple[str, dict]] = []
+    published: list[tuple[str, dict, str | None]] = []
     service = ChatService(
         store=store,
         home=tmp_path / "home",
         project_id="proj",
         project_dir=tmp_path,
         proposals=None,  # type: ignore[arg-type]  # 本测试不触发提案
-        publish=lambda type_, run_id, payload: published.append((type_, payload)),
+        publish=lambda type_, run_id, payload, session_id=None: published.append(
+            (type_, payload, session_id)
+        ),
         on_done=lambda run_id: None,
     )
     service._sync_notice("这轮让开发处理接口问题。", "dev", "chat_1")
@@ -120,7 +122,9 @@ def test_sync_notice_lands_only_in_commander_session(store: ChatStore, tmp_path:
     assert messages[0].kind == KIND_SYSTEM
     assert messages[0].content == "[dev] 这轮让开发处理接口问题。"
     assert messages[0].payload == {"kind": "orchestration_sync", "role_id": "dev"}
+    # 同步提示带角色 run_id，但归属必须是总指挥会话——这是会话隔离的关键。
     assert published and published[0][0] == "chat.sync"
+    assert published[0][2] == commander.id
 
 
 def test_add_message_rejects_unknown_kind(store: ChatStore) -> None:

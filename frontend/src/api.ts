@@ -239,6 +239,8 @@ export interface ChatEvent {
   id: number
   type: string
   project_id: string
+  /** 事件归属会话；后端按它过滤，前端据此接流，不再靠 run_id 反推。 */
+  session_id: string | null
   run_id: string | null
   payload: Record<string, any>
   created_at: string
@@ -384,7 +386,7 @@ export const api = {
   rejectTask: (projectId: string, taskId: string, reason: string) =>
     request<{ task_id: string; state: string } | { error: string }>(
       `/api/projects/${projectId}/tasks/${taskId}/reject`,
-      json({ reason }),
+      { method: 'POST', ...json({ reason }) },
     ),
 
   getSupervision: (projectId: string, taskId: string) =>
@@ -401,7 +403,7 @@ export const api = {
   confirmSupervision: (projectId: string, taskId: string, draft: SupervisionDraft) =>
     request<{ task_id: string; state: string } | { error: string }>(
       `/api/projects/${projectId}/tasks/${taskId}/supervision/confirm`,
-      json(draft),
+      { method: 'POST', ...json(draft) },
     ),
 
   listLessons: (projectId: string, status?: string) =>
@@ -441,7 +443,7 @@ export const api = {
     sessionType?: string,
     members?: string[],
   ) =>
-    request<{ run: ChatRun; message: { id: string; kind: MessageKind; content: string } }>(
+    request<{ run: ChatRun; session_id: string; message: { id: string; kind: MessageKind; content: string } }>(
       `/api/projects/${projectId}/chat${sessionType ? `?session_type=${encodeURIComponent(sessionType)}` : ''}`,
       { method: 'POST', ...json(members?.length ? { content, members } : { content }) },
     ),
@@ -455,6 +457,6 @@ export const api = {
 
   /** 事件流地址；浏览器自带断线重连，游标走标准 Last-Event-ID 头。 */
 
-  streamUrl: (projectId: string, cursor: number) =>
-    `/api/projects/${projectId}/events/stream?after=${cursor}`,
+  streamUrl: (projectId: string, cursor: number, sessionId?: string | null) =>
+    `/api/projects/${projectId}/events/stream?after=${cursor}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''}`,
 }

@@ -44,10 +44,10 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   // 会话显示名与群成员：进入已有群聊时由后端带出，前端据此自动生成标题。
   const [sessionName, setSessionName] = useState<string | null>(null)
   const [groupMembers, setGroupMembers] = useState<string[]>([])
+  // 当前会话 id：进入已有会话从历史带出，首条消息后从发送结果带出；SSE 用它做归属过滤。
+  const [sessionId, setSessionId] = useState<string | null>(null)
 
   const cursor = useRef(0)
-  // 事件流是项目级的，靠 run_id 把别的会话（总指挥/各角色）的事件挡在外面
-  const runIds = useRef<Set<string>>(new Set())
   const bottom = useRef<HTMLDivElement | null>(null)
   const membersRef = useRef(members)
   membersRef.current = members
@@ -65,7 +65,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     setLive(EMPTY)
     setRunning(false)
     setError(null)
-    runIds.current.clear()
+    setSessionId(null)
     try {
       const [history, run] = await Promise.all([
         api.getMessages(projectId, sessionType),
@@ -74,15 +74,9 @@ export function useChatSession(projectId: string, sessionType: string, members: 
       setMessages(history.messages)
       setSessionName(history.session_name ?? null)
       setGroupMembers(history.members ?? [])
-      history.messages.forEach((message) => {
-        // 同步提示落在总指挥会话却带角色 run_id，收录会把角色正文事件也放进白名单
-        if (message.run_id && message.payload?.kind !== 'orchestration_sync') {
-          runIds.current.add(message.run_id)
-        }
-      })
+      setSessionId(history.session_id)
       cursor.current = history.cursor
       setRunning(Boolean(run.run))
-      if (run.run) runIds.current.add(run.run.id)
     } catch (cause) {
       setError(cause)
     } finally {
@@ -107,7 +101,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
 
   useEffect(() => {
     if (!ready) return
-    const source = new EventSource(api.streamUrl(projectId, cursor.current))
+    // 后端按 session_id 挡掉别的会话事件；首条消息前 sessionId 为空，此时流里只有本会话事件。
+    const source = new EventSource(api.streamUrl(projectId, cursor.current, sessionId))
 
     source.onopen = () => setConnected(true)
     source.onerror = () => setConnected(false)
@@ -115,12 +110,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     source.onmessage = (event) => {
       const data = JSON.parse(event.data) as ChatEvent
       cursor.current = data.id
-      // 编排同步提示只属于总指挥页：角色页要忽略，总指挥页则放行这轮跨会话的 run。
-      if (data.type === 'chat.sync') {
-        if (sessionType === 'commander') handle(data)
-        return
-      }
-      if (data.run_id && !runIds.current.has(data.run_id)) return
+      // 同步提示带的是角色 run_id，但归属总指挥会话；后端已按 session_id 过滤，这里只挡重复。
+      if (data.type === 'chat.sync' && sessionType !== 'commander') return
       handle(data)
     }
 
@@ -140,8 +131,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
           kind: 'system',
           content: String(payload.text ?? ''),
           run_id: event.run_id,
-          // 保留标记，刷新时 load 才能跳过同步提示的 run_id，不把角色正文放进白名单
-          payload: { kind: 'orchestration_sync', role_id: String(payload.role_id ?? '') },
+          payload: { role_id: String(payload.role_id ?? '') },
           created_at: event.created_at,
         })
       } else if (event.type === 'chat.turn') {
@@ -183,7 +173,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     }
 
     return () => source.close()
-  }, [projectId, ready, append, sessionType])
+  }, [projectId, ready, append, sessionType, sessionId])
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' })
@@ -199,7 +189,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     setLive(EMPTY)
     try {
       const result = await api.sendMessage(projectId, content, sessionType, membersRef.current)
-      runIds.current.add(result.run.id)
+      setSessionId(result.session_id)
       append({
         id: result.message.id,
         kind: result.message.kind,

@@ -43,7 +43,7 @@ class ChatService:
         project_id: str,
         project_dir: Path,
         proposals: ProposalService,
-        publish: Callable[[str, str, dict[str, Any]], None],
+        publish: Callable[[str, str, dict[str, Any], str | None], None],
         on_done: Callable[[str], None],
         tasks: Any | None = None,
         session_type: str = SESSION_COMMANDER,
@@ -66,7 +66,7 @@ class ChatService:
         message = self._store.add_message(
             session_id=session.id, kind=KIND_USER, content=content, run_id=run_id, payload=payload
         )
-        self._publish("chat.queued", run_id, {"message_id": message.id, "session_id": session.id})
+        self._publish("chat.queued", run_id, {"message_id": message.id}, session.id)
         thread = threading.Thread(
             target=self._run,
             args=(session.id, run_id, message),
@@ -91,12 +91,12 @@ class ChatService:
                 self._home,
                 project_model=model_config.read_project_model_field(self._project_dir),
             )
-            self._publish("chat.started", run_id, {"model": resolved.redacted()})
+            self._publish("chat.started", run_id, {"model": resolved.redacted()}, session_id)
 
             history = self._store.history_for_llm(session_id)
             messages = _to_langchain(history, fallback=user_message)
 
-            on_event = lambda event: self._forward(run_id, event)
+            on_event = lambda event: self._forward(run_id, event, session_id)
             proposal_id: str | None = None
             if self._session_type.startswith(GROUP_SESSION_PREFIX):
                 self._run_group(session_id, run_id, messages, resolved)
@@ -156,6 +156,7 @@ class ChatService:
                     "proposal_id": proposal_id,
                     "framework_status": check_framework(self._project_dir)[0],
                 },
+                session_id,
             )
         except Exception as exc:
             self._fail(session_id, run_id, exc)
@@ -197,6 +198,7 @@ class ChatService:
                     payload={"kind": "group_host"},
                 )
             ),
+            session_id,
         )
         for role_id in members:
             role = framework.role(role_id)
@@ -220,12 +222,13 @@ class ChatService:
                 run_id=run_id,
                 payload={"who": role_id, "who_title": role.title if role else role_id},
             )
-            self._publish("chat.turn", run_id, self._message_payload(message))
+            self._publish("chat.turn", run_id, self._message_payload(message), session_id)
         # 群聊正文已逐条推送，finished 只负责关掉 running，不再追加一条空消息。
         self._publish(
             "chat.finished",
             run_id,
             {"message_id": None, "text": "", "framework_status": check_framework(self._project_dir)[0]},
+            session_id,
         )
 
     def _message_payload(self, message: Message) -> dict[str, Any]:
@@ -258,6 +261,7 @@ class ChatService:
             "chat.sync",
             run_id,
             {"message_id": str(message.id), "role_id": role_id, "text": notice},
+            session.id,  # 同步提示属总指挥会话，角色页收不到
         )
 
     def _propose(self, type_: str, files: list[dict[str, str]], reason: str) -> str:
@@ -266,16 +270,17 @@ class ChatService:
         )
         return proposal.id
 
-    def _forward(self, run_id: str, event: dict[str, Any]) -> None:
+    def _forward(self, run_id: str, event: dict[str, Any], session_id: str) -> None:
         """把运行时事件转成对外事件；工具结果截断，避免事件流被长输出撑爆。"""
         kind = event.get("kind")
         if kind == "message.delta":
-            self._publish("chat.delta", run_id, {"text": event.get("content") or ""})
+            self._publish("chat.delta", run_id, {"text": event.get("content") or ""}, session_id)
         elif kind == "tool.call":
             self._publish(
                 "chat.tool",
                 run_id,
                 {"tool": event.get("name"), "arguments": event.get("arguments") or {}},
+                session_id,
             )
         elif kind == "tool.result":
             self._publish(
@@ -285,6 +290,7 @@ class ChatService:
                     "tool": event.get("name"),
                     "result": _clip(str(event.get("result") or "")),
                 },
+                session_id,
             )
 
     def _fail(self, session_id: str, run_id: str, exc: Exception) -> None:
@@ -303,7 +309,8 @@ class ChatService:
         except Exception:  # pragma: no cover - 库都写不进去时只能靠事件
             message_id = None
         self._publish(
-            "chat.failed", run_id, {"error": str(exc), "kind": kind, "message_id": message_id}
+            "chat.failed", run_id, {"error": str(exc), "kind": kind, "message_id": message_id},
+            session_id,
         )
 
 
