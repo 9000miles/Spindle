@@ -1,5 +1,5 @@
 /** 任务页：看得到状态、执行时机和产出；排队任务可在这里手动放行。 */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useOutletContext, useParams } from 'react-router-dom'
 import { api, type Project, type Task, type TaskState } from '../api'
 import { useAsync } from '../components/useAsync'
@@ -26,7 +26,8 @@ const MODE_TEXT: Record<string, string> = {
   queued: '排队',
 }
 
-const ACTIVE_STATES: TaskState[] = ['assigned', 'running']
+// 后端 start_queued 只接受 assigned；running 任务点「放行」必报错。
+const RELEASABLE_STATES: TaskState[] = ['assigned']
 
 export default function TasksPage() {
   const project = useOutletContext<Project>()
@@ -35,19 +36,31 @@ export default function TasksPage() {
     () => api.listTasks(projectId),
     [projectId],
   )
+  // 角色 id 是随机串，用组织名替换后再显示。
+  const org = useAsync(() => api.getOrganization(projectId), [projectId])
+  const titleById = useMemo(
+    () => new Map((org.data?.roles ?? []).map((role) => [role.id, role.title])),
+    [org.data],
+  )
   const [stateFilter, setStateFilter] = useState<string>('')
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState<unknown>(null)
+  const [actionNote, setActionNote] = useState<string | null>(null)
 
   const tasks = (data?.tasks ?? []).filter((task) => !stateFilter || task.state === stateFilter)
 
   async function start(task: Task) {
     setBusy(task.id)
     setActionError(null)
+    setActionNote(null)
     try {
       const result = await api.startTask(projectId, task.id)
       if ('error' in result) {
         setActionError(new Error(result.error))
+      } else if (!result.started) {
+        // 后端拒绝重复放行时不静默：说明任务已启动或状态已变。
+        setActionNote('任务已启动或状态已变化，请刷新查看。')
+        reload()
       } else {
         reload()
       }
@@ -77,6 +90,7 @@ export default function TasksPage() {
       </header>
 
       <ErrorNote error={error ?? actionError} />
+      {actionNote ? <p className="note">{actionNote}</p> : null}
 
       {loading && !data ? (
         <p className="empty">载入中…</p>
@@ -94,9 +108,11 @@ export default function TasksPage() {
                 <div className="task-meta">
                   <StatusDot status={task.state} />
                   <span className="label">{MODE_TEXT[task.dispatch_mode] ?? task.dispatch_mode}</span>
-                  {task.assignee_role_id ? <span className="label">{task.assignee_role_id}</span> : null}
+                  {task.assignee_role_id ? (
+                    <span className="label">{titleById.get(task.assignee_role_id) ?? task.assignee_role_id}</span>
+                  ) : null}
                 </div>
-                {ACTIVE_STATES.includes(task.state) ? (
+                {RELEASABLE_STATES.includes(task.state) ? (
                   <Button onClick={() => start(task)} disabled={busy === task.id} title="手动放行这个任务">
                     {busy === task.id ? '放行中…' : '放行'}
                   </Button>

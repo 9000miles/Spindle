@@ -44,8 +44,8 @@ export default function OrganizationPage() {
           <h1 className="page-title">{project.name}</h1>
         </div>
         <div className="page-actions">
-          <Link to={`/projects/${projectId}/proposals`}>
-            <Button>提案</Button>
+          <Link className="btn" to={`/projects/${projectId}/proposals`}>
+            提案
           </Link>
           {data?.status === 'valid' ? null : (
             <Button variant="primary" onClick={propose} disabled={busy}>

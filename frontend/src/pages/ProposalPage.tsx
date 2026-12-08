@@ -1,5 +1,5 @@
 /** 提案详情：看 diff，批准或驳回。批准后由确定性代码落盘。 */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import { useAsync } from '../components/useAsync'
@@ -13,24 +13,40 @@ export default function ProposalPage() {
     () => api.getProposal(proposalId),
     [proposalId],
   )
-  const [busy, setBusy] = useState(false)
+  // action 记录进行中的操作，避免批准/驳回共享 busy 导致按钮文案串味
+  const [action, setAction] = useState<'approve' | 'reject' | null>(null)
+  const [decided, setDecided] = useState(false)
+  const [note, setNote] = useState<string | null>(null)
   const [actionError, setActionError] = useState<unknown>(null)
 
-  async function decide(approve: boolean) {
-    setBusy(true)
+  // 同一路由组件在 proposalId 变化时复用实例，必须手动清掉上一个提案的处理状态。
+  useEffect(() => {
+    setAction(null)
+    setDecided(false)
+    setNote(null)
     setActionError(null)
+  }, [proposalId])
+
+  async function decide(approve: boolean) {
+    setAction(approve ? 'approve' : 'reject')
+    setActionError(null)
+    setNote(null)
     try {
       if (approve) await api.approveProposal(proposalId)
       else await api.rejectProposal(proposalId)
+      // reload 期间旧 data 仍是 pending，先本地标记终态防止重复提交
+      setDecided(true)
+      setNote(approve ? '已批准并应用' : '已驳回')
       reload()
     } catch (cause) {
       setActionError(cause)
     } finally {
-      setBusy(false)
+      setAction(null)
     }
   }
 
   const pending = data?.status === 'pending'
+  const busy = action !== null
 
   return (
     <>
@@ -50,11 +66,19 @@ export default function ProposalPage() {
           {data ? <StatusDot status={data.status} /> : null}
           {pending ? (
             <>
-              <Button variant="danger" disabled={busy} onClick={() => decide(false)}>
-                驳回
+              <Button
+                variant="danger"
+                disabled={busy || decided}
+                onClick={() => decide(false)}
+              >
+                {action === 'reject' ? '驳回中…' : decided ? '已处理' : '驳回'}
               </Button>
-              <Button variant="primary" disabled={busy} onClick={() => decide(true)}>
-                {busy ? '应用中…' : '批准并应用'}
+              <Button
+                variant="primary"
+                disabled={busy || decided}
+                onClick={() => decide(true)}
+              >
+                {action === 'approve' ? '应用中…' : decided ? '已处理' : '批准并应用'}
               </Button>
             </>
           ) : (
@@ -67,10 +91,13 @@ export default function ProposalPage() {
 
       <ErrorNote error={error ?? actionError} />
       {data?.error ? <ErrorNote error={new Error(data.error)} /> : null}
+      {note ? <p className="note">{note}</p> : null}
 
       {loading && !data ? (
         <p className="empty">载入中…</p>
-      ) : data ? (
+      ) : !data ? (
+        <p className="empty">提案不存在或已被删除</p>
+      ) : (
         <>
           <div className="prop-info">
             <span className="label">{data.type}</span>
@@ -80,7 +107,24 @@ export default function ProposalPage() {
           </div>
 
           <Panel title="变更内容">
-            <pre className="diff mono">{data.diff || '（无差异）'}</pre>
+            {data.diff ? (
+              <pre className="diff mono">
+                {data.diff.split('\n').map((line, index) => (
+                  <span
+                    key={index}
+                    className={
+                      line.startsWith('+') ? 'diff-add'
+                      : line.startsWith('-') ? 'diff-del'
+                      : undefined
+                    }
+                  >
+                    {line}{'\n'}
+                  </span>
+                ))}
+              </pre>
+            ) : (
+              <pre className="diff mono">（无差异）</pre>
+            )}
           </Panel>
 
           <details className="files">
@@ -93,7 +137,7 @@ export default function ProposalPage() {
             ))}
           </details>
         </>
-      ) : null}
+      )}
     </>
   )
 }

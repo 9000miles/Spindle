@@ -13,6 +13,8 @@ export interface Project {
   role_count: number
   task_count: number
   last_activity: string | null
+  /** 项目登记时间；旧登记可能为空字符串。 */
+  created_at: string
 }
 
 export interface ProposalSummary {

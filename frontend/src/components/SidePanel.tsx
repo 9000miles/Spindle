@@ -23,9 +23,10 @@ const STATE_FILTERS: { value: string; label: string }[] = [
 ]
 
 const GROUPS: { label: string; states: TaskState[] }[] = [
-  { label: '进行中', states: ['running', 'submitted', 'reviewing', 'supervising', 'awaiting_human'] },
+  // blocked 仍需人介入才往前走，归"进行中"更贴合，不能算"已结束"。
+  { label: '进行中', states: ['running', 'submitted', 'reviewing', 'supervising', 'awaiting_human', 'blocked'] },
   { label: '待启动', states: ['created', 'assigned'] },
-  { label: '已结束', states: ['accepted', 'blocked', 'cancelled', 'rework'] },
+  { label: '已结束', states: ['accepted', 'cancelled', 'rework'] },
 ]
 
 export default function SidePanel({
@@ -154,7 +155,7 @@ function ConversationsPanel({
         {group ? <span className="rid">群聊 · 总指挥主持</span> : <span className="rid mono">{rid}</span>}
       </span>
       <span className="prev">
-        <em>{item.last_kind === 'user' ? '我：' : `${title}：`}</em>
+        <em>{item.last_kind === 'user' ? '我：' : group ? '助手：' : `${title}：`}</em>
         {item.last_content}
       </span>
       <span className="foot">

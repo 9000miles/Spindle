@@ -24,6 +24,8 @@ class Project:
     name: str
     path: str
     managed: bool
+    # 旧登记没有该字段，读取时留空；前端排序把空值排最后。
+    created_at: str = ""
 
     def resolve(self, home: Path) -> Path:
         """把登记里的路径还原成绝对路径；托管项目相对工作区解析。"""
@@ -66,6 +68,7 @@ def load_registry(path: Path) -> list[Project]:
             name=str(item.get("name") or item["id"]),
             path=str(item["path"]),
             managed=bool(item.get("managed", True)),
+            created_at=str(item.get("created_at") or ""),
         )
         for item in items
     ]
@@ -76,7 +79,13 @@ def save_registry(path: Path, projects: list[Project]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {
         "projects": [
-            {"id": p.id, "name": p.name, "path": p.path, "managed": p.managed}
+            {
+                "id": p.id,
+                "name": p.name,
+                "path": p.path,
+                "managed": p.managed,
+                "created_at": p.created_at,
+            }
             for p in projects
         ]
     }

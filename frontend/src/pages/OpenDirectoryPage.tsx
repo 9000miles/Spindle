@@ -16,12 +16,19 @@ function crumbs(path: string): { label: string }[] {
   return parts.length ? parts.map((part) => ({ label: part })) : [{ label: path }]
 }
 
+/** Windows 路径中永不合法的字符（冒号是盘符所需，故不在列）。 */
+function hasIllegalChar(path: string): boolean {
+  return /[<>"|?*\x00-\x1f]/.test(path)
+}
+
 export default function OpenDirectoryPage() {
   const navigate = useNavigate()
   const [path, setPath] = useState(START)
+  const [draft, setDraft] = useState(START)
   const [manual, setManual] = useState('')
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
+  const [attaching, setAttaching] = useState<string | null>(null)
 
   const registered = useAsync(() => api.listProjects(), [])
   const registeredPaths = (registered.data?.projects ?? []).map((item) => item.path)
@@ -33,8 +40,28 @@ export default function OpenDirectoryPage() {
 
   const data = listing.data
 
+  // 只有显式跳转才更新 path：draft 逐字符变化不触发查询，避免无效路径闪烁。
+  function goTo(target: string): void {
+    const next = target.trim() || START
+    setDraft(next)
+    setPath(next)
+  }
+
+  /** 直接输入路径时先做基本合法性校验，避免把明显非法路径交给后端。 */
+  function jumpManual(): void {
+    const trimmed = manual.trim()
+    if (!trimmed) return
+    if (hasIllegalChar(trimmed)) {
+      setError(new Error('路径包含非法字符（< > " | ? * 或控制字符）'))
+      return
+    }
+    setError(null)
+    goTo(trimmed)
+  }
+
   async function attach(target: string) {
     setBusy(true)
+    setAttaching(target)
     setError(null)
     try {
       const project = await api.attachProject(target)
@@ -42,6 +69,7 @@ export default function OpenDirectoryPage() {
     } catch (cause) {
       setError(cause)
       setBusy(false)
+      setAttaching(null)
     }
   }
 
@@ -65,11 +93,16 @@ export default function OpenDirectoryPage() {
         <Field label="当前路径">
           <input
             className="mono"
-            value={path}
-            onChange={(event) => setPath(event.target.value)}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') {
-                setPath((event.target as HTMLInputElement).value.trim() || START)
+                const value = (event.target as HTMLInputElement).value
+                if (hasIllegalChar(value)) {
+                  setError(new Error('路径包含非法字符（< > " | ? * 或控制字符）'))
+                  return
+                }
+                goTo(value)
               }
             }}
             spellCheck={false}
@@ -85,7 +118,7 @@ export default function OpenDirectoryPage() {
       <ErrorNote error={error ?? listing.error} />
 
       <div className="dirbar">
-        <Button variant="ghost" disabled={!data?.parent} onClick={() => data?.parent && setPath(data.parent)}>
+        <Button variant="ghost" disabled={!data?.parent} onClick={() => data?.parent && goTo(data.parent)}>
           ↑ 上级
         </Button>
         <span className="mono dirbar-path">{data?.path ?? path}</span>
@@ -99,7 +132,7 @@ export default function OpenDirectoryPage() {
         <ul className="dirlist">
           {data.entries.map((entry) => (
             <li key={entry.path}>
-              <button className="dirrow" onClick={() => setPath(entry.path)}>
+              <button className="dirrow" onClick={() => goTo(entry.path)}>
                 <span className="dirname mono">{entry.name}/</span>
                 <span className="dirmeta">
                   {entry.has_framework ? <StatusDot status="valid" /> : null}
@@ -111,7 +144,7 @@ export default function OpenDirectoryPage() {
                 disabled={busy || entry.registered}
                 onClick={() => attach(entry.path)}
               >
-                {entry.registered ? '已接入' : '接入'}
+                {entry.registered ? '已接入' : attaching === entry.path ? '接入中…' : '接入'}
               </Button>
             </li>
           ))}
@@ -127,7 +160,7 @@ export default function OpenDirectoryPage() {
             onChange={(event) => setManual(event.target.value)}
           />
         </Field>
-        <Button disabled={!manual.trim()} onClick={() => setPath(manual.trim())}>
+        <Button disabled={!manual.trim()} onClick={jumpManual}>
           跳转
         </Button>
       </footer>

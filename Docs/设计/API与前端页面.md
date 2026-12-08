@@ -23,7 +23,7 @@
 | PUT | `/api/settings/models` | 更新全局模型配置；项目与角色的模型覆盖通过框架提案（`role_update`）写入 `role.yaml` 与 `project.yaml` |
 | POST | `/api/settings/models/test` | 按全局配置试连一次；返回 `ok/provider/model/source/elapsed_ms` |
 | POST | `/api/projects/{id}/model/test` | 按该项目三级配置（角色 > `.spindle/project.yaml` > 全局）试连，返回生效来源 |
-| PATCH | `/api/proposals/{id}` | 人编辑待审批提案，服务端重算 diff |
+| PATCH | `/api/proposals/{id}` | 人编辑待审批提案，直接确认（编辑后不重新生成 diff） |
 | POST | `/api/proposals/{id}/approve` | 人确认提案，编排层应用 |
 | POST | `/api/proposals/{id}/reject` | 人驳回提案 |
 | GET | `/api/projects/{id}/tasks` | 任务列表 |

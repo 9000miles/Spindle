@@ -1,5 +1,5 @@
 /** 统一添加项目弹窗：一个入口覆盖「载入已有 / 空目录新建 / 按现有内容接入 / 按名称新建」。 */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, type DirListing, type Project } from '../api'
 import { useAsync } from './useAsync'
 import { Button, ErrorNote, StatusDot } from './ui'
@@ -22,9 +22,20 @@ export default function AddProjectDialog({
   onDone: (project: Project) => void
 }) {
   const [path, setPath] = useState(START)
+  const [draft, setDraft] = useState(START)
   const [name, setName] = useState('')
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
+  const [attaching, setAttaching] = useState<string | null>(null)
+
+  // 监听 document 而非弹窗节点，焦点在弹窗外也能用 Escape 关闭。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
 
   const registered = useAsync(() => api.listProjects(), [])
   const registeredPaths = (registered.data?.projects ?? []).map((p) => p.path)
@@ -33,23 +44,37 @@ export default function AddProjectDialog({
     [path, registeredPaths.join('|')],
   )
 
+  // 只有显式跳转才更新 path：draft 逐字符变化不触发查询，避免无效路径闪烁。
+  function goTo(target: string): void {
+    const next = target.trim() || START
+    setDraft(next)
+    setPath(next)
+  }
+
   async function attach(target: string) {
     setBusy(true)
+    setAttaching(target)
     setError(null)
     try {
       onDone(await api.attachProject(target))
     } catch (cause) {
       setError(cause)
       setBusy(false)
+      setAttaching(null)
     }
   }
 
   async function create() {
-    if (!name.trim()) return
+    const trimmed = name.trim()
+    if (!trimmed) return
+    if (trimmed.includes('/') || trimmed.includes('\\')) {
+      setError(new Error('项目名称不能包含路径分隔符（/ 或 \\）'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      onDone(await api.createProject(name.trim()))
+      onDone(await api.createProject(trimmed))
     } catch (cause) {
       setError(cause)
       setBusy(false)
@@ -76,11 +101,12 @@ export default function AddProjectDialog({
           <p className="add-hint">选中目录后自动判断该做什么，不必分开点「新建」或「打开」。</p>
           <div className="add-pathbar">
             <input
+              autoFocus
               className="mono"
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') setPath((e.target as HTMLInputElement).value.trim() || START)
+                if (e.key === 'Enter') goTo((e.target as HTMLInputElement).value)
               }}
               aria-label="目录路径"
               spellCheck={false}
@@ -88,12 +114,9 @@ export default function AddProjectDialog({
             <Button
               variant="ghost"
               disabled={!listing.data?.parent}
-              onClick={() => listing.data?.parent && setPath(listing.data.parent)}
+              onClick={() => listing.data?.parent && goTo(listing.data.parent)}
             >
               ↑ 上级
-            </Button>
-            <Button variant="ghost" disabled title="后续支持">
-              新建文件夹
             </Button>
           </div>
 
@@ -106,7 +129,7 @@ export default function AddProjectDialog({
               <ul>
                 {listing.data.entries.map((entry) => (
                   <li key={entry.path}>
-                    <button className="add-dir" onClick={() => setPath(entry.path)}>
+                    <button className="add-dir" onClick={() => goTo(entry.path)}>
                       <span className="mono">{entry.name}/</span>
                       <span className="tagline">
                         {entry.has_framework ? <StatusDot status="valid" /> : null}
@@ -118,7 +141,7 @@ export default function AddProjectDialog({
                       disabled={busy || entry.registered}
                       onClick={() => attach(entry.path)}
                     >
-                      {entry.registered ? '已接入' : '进入'}
+                      {entry.registered ? '已接入' : attaching === entry.path ? '接入中…' : '进入'}
                     </Button>
                   </li>
                 ))}

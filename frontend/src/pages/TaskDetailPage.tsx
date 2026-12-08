@@ -6,6 +6,19 @@ import { Button, Crumb, ErrorNote, Panel, StatusDot } from '../components/ui'
 import { useState } from 'react'
 import './tasks.css'
 
+const MODE_TEXT: Record<string, string> = {
+  now: '马上干',
+  piggyback: '捎带干',
+  queued: '排队',
+}
+
+/** ISO 时间串转本地可读格式；空值给占位。 */
+function readableTime(iso: string): string {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString('zh-CN')
+}
+
 export default function TaskDetailPage() {
   const project = useOutletContext<Project>()
   const { projectId = '', taskId = '' } = useParams()
@@ -15,16 +28,21 @@ export default function TaskDetailPage() {
   )
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>(null)
+  const [actionNote, setActionNote] = useState<string | null>(null)
 
   const task = data && 'task' in data ? data.task : null
 
   async function start() {
     setBusy(true)
     setActionError(null)
+    setActionNote(null)
     try {
       const result = await api.startTask(projectId, taskId)
       if ('error' in result) {
         setActionError(new Error(result.error))
+      } else if (!result.started) {
+        setActionNote('任务已启动或状态已变化，请刷新查看。')
+        reload()
       } else {
         reload()
       }
@@ -48,7 +66,7 @@ export default function TaskDetailPage() {
           <span className="label">任务详情</span>
           <h1 className="page-title">{task?.title ?? taskId}</h1>
         </div>
-        {task && ['assigned', 'running'].includes(task.state) ? (
+        {task && task.state === 'assigned' ? (
           <div className="page-actions">
             <Button variant="primary" onClick={start} disabled={busy}>
               {busy ? '放行中…' : '手动放行'}
@@ -58,6 +76,7 @@ export default function TaskDetailPage() {
       </header>
 
       <ErrorNote error={error ?? actionError ?? (data && 'error' in data ? new Error(data.error) : null)} />
+      {actionNote ? <p className="note">{actionNote}</p> : null}
 
       {loading && !data ? (
         <p className="empty">载入中…</p>
@@ -68,11 +87,11 @@ export default function TaskDetailPage() {
           <Panel title="状态">
             <div className="task-facts">
               <div><span className="label">当前状态</span><StatusDot status={task.state} /></div>
-              <div><span className="label">执行时机</span><span>{task.dispatch_mode}</span></div>
+              <div><span className="label">执行时机</span><span>{MODE_TEXT[task.dispatch_mode] ?? task.dispatch_mode}</span></div>
               <div><span className="label">执行角色</span><span className="mono">{task.assignee_role_id ?? '—'}</span></div>
               <div><span className="label">审查角色</span><span className="mono">{task.reviewer_role_id ?? '—'}</span></div>
-              <div><span className="label">创建时间</span><span>{task.created_at}</span></div>
-              <div><span className="label">更新时间</span><span>{task.updated_at}</span></div>
+              <div><span className="label">创建时间</span><span className="mono">{readableTime(task.created_at)}</span></div>
+              <div><span className="label">更新时间</span><span className="mono">{readableTime(task.updated_at)}</span></div>
             </div>
           </Panel>
           <Panel title="验收标准">

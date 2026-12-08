@@ -16,6 +16,9 @@
   max-height: 62vh;
   overflow: auto;
 }
+/* 逐行着色：新增浅绿、删除浅红，沿用现有 dim/faint 基调避免刺眼。 */
+.diff-add { color: #7ec699; }
+.diff-del { color: #e08a8a; }
 
 .files {
   margin-top: 14px;

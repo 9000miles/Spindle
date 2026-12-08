@@ -39,7 +39,7 @@ export default function ProjectSettingsPage() {
         </div>
       </header>
 
-      <ErrorNote error={error} />
+      <ErrorNote error={error ?? models.error} />
       {test ? (
         <p className={test.ok ? 'note note-ok' : 'note note-bad'}>
           {test.ok
@@ -68,9 +68,11 @@ export default function ProjectSettingsPage() {
         <dl className="kv">
           <dt className="label">当前生效</dt>
           <dd className="mono">
-            {models.data
-              ? `${models.data.default.provider} / ${models.data.default.model}`
-              : '读取中…'}
+            {models.error
+              ? '读取失败'
+              : models.data
+                ? `${models.data.default.provider} / ${models.data.default.model}`
+                : '读取中…'}
           </dd>
         </dl>
         <div className="inline-actions">

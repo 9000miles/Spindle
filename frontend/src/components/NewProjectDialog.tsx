@@ -1,5 +1,5 @@
 /** 新建项目对话框：只收集名字，目录由后端在工作区下创建。 */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, type Project } from '../api'
 import { Button, ErrorNote, Field } from './ui'
 import './dialog.css'
@@ -15,12 +15,26 @@ export default function NewProjectDialog({
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
 
+  // 监听 document 而非弹窗节点，焦点在弹窗外也能用 Escape 关闭。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
   async function submit() {
-    if (!name.trim()) return
+    const trimmed = name.trim()
+    if (!trimmed) return
+    if (trimmed.includes('/') || trimmed.includes('\\')) {
+      setError(new Error('项目名称不能包含路径分隔符（/ 或 \\）'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      onDone(await api.createProject(name.trim()))
+      onDone(await api.createProject(trimmed))
     } catch (cause) {
       setError(cause)
       setBusy(false)

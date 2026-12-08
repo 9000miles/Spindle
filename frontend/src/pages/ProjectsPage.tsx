@@ -50,7 +50,8 @@ export default function ProjectsPage() {
         case 'path':
           return a.path.localeCompare(b.path, 'zh')
         case 'created':
-          return b.id.localeCompare(a.id) // id 含随机段，仅作稳定兜底；创建时间后端未返回
+          // 后端返回真实登记时间；旧登记 created_at 为空，统一排到最后。
+          return (b.created_at || '').localeCompare(a.created_at || '')
         default:
           return (b.last_activity ?? '').localeCompare(a.last_activity ?? '')
       }
@@ -99,7 +100,7 @@ export default function ProjectsPage() {
 
       {loading && !data ? (
         <p className="empty">载入中…</p>
-      ) : projects.length === 0 ? (
+      ) : error && !data ? null : projects.length === 0 ? (
         <div className="blank">
           <p>{query ? '没有匹配的项目。' : '还没有项目。'}</p>
           <p className="empty">

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from app.bootstrap.schema import FRAMEWORK_MISSING, check_framework
+from app.core.clock import now_iso
 from app.core.config import Settings
 from app.domain.project import (
     Project,
@@ -32,6 +33,7 @@ class ProjectView:
     managed: bool
     available: bool
     framework: str
+    created_at: str = ""
 
 
 def framework_status(project_dir: Path) -> str:
@@ -65,6 +67,7 @@ class ProjectService:
                     managed=project.managed,
                     available=directory.is_dir(),
                     framework=framework_status(directory) if directory.is_dir() else FRAMEWORK_MISSING,
+                    created_at=project.created_at,
                 )
             )
         return views
@@ -86,7 +89,10 @@ class ProjectService:
             raise ProjectError(f"目录已存在：{directory}")
         directory.mkdir(parents=True)
 
-        projects.append(Project(id=slug, name=name, path=f"projects/{slug}", managed=True))
+        created_at = now_iso()
+        projects.append(
+            Project(id=slug, name=name, path=f"projects/{slug}", managed=True, created_at=created_at)
+        )
         self._save(projects)
         return ProjectView(
             id=slug,
@@ -95,6 +101,7 @@ class ProjectService:
             managed=True,
             available=True,
             framework=FRAMEWORK_MISSING,
+            created_at=created_at,
         )
 
     def attach(self, directory: Path, name: str | None = None) -> ProjectView:
@@ -118,12 +125,14 @@ class ProjectService:
         else:
             slug = make_slug(name or directory.name, {p.id for p in projects})
 
+        created_at = now_iso()
         projects.append(
             Project(
                 id=slug,
                 name=name or directory.name,
                 path=str(directory),
                 managed=False,
+                created_at=created_at,
             )
         )
         self._save(projects)
@@ -134,6 +143,7 @@ class ProjectService:
             managed=False,
             available=True,
             framework=framework_status(directory),
+            created_at=created_at,
         )
 
     def relocate(self, project_id: str, directory: Path) -> ProjectView:
@@ -158,6 +168,7 @@ class ProjectService:
             name=project.name,
             path=str(directory) if not project.managed else project.path,
             managed=project.managed,
+            created_at=project.created_at,
         )
         # 托管项目只允许在原工作区内移动，避免把相对路径改成绝对路径后语义漂移
         if project.managed:
@@ -192,6 +203,7 @@ class ProjectService:
             managed=project.managed,
             available=available,
             framework=framework_status(directory) if available else FRAMEWORK_MISSING,
+            created_at=project.created_at,
         )
 
 
