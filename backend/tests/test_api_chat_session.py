@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app.api.chat import event_visible
 from app.core.config import Settings
 from app.main import create_app
+from app.orchestrator.chat import ChatService
 
 
 @pytest.fixture()
@@ -27,6 +28,25 @@ def test_messages_and_current_run_accept_session_type(client: TestClient) -> Non
     assert client.get("/api/projects/demo/messages", params={"session_type": "role:dev"}).status_code == 200
     assert client.get("/api/projects/demo/chat").status_code == 200
     assert client.get("/api/projects/demo/chat", params={"session_type": "role:dev"}).status_code == 200
+
+
+def test_send_message_returns_session_id(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """发消息返回体必须带 session_id；回归 chat.py 曾误用未定义的 session.id。"""
+    client.post("/api/projects", json={"name": "demo"})
+
+    # 后台运行替换为空实现，并主动收尾运行态，避免污染模块级 _active。
+    def fake_run(self, session_id, run_id, user_message) -> None:
+        self._on_done(run_id)
+
+    monkeypatch.setattr(ChatService, "_run", fake_run)
+
+    response = client.post("/api/projects/demo/chat", json={"content": "你好"})
+    assert response.status_code == 202
+    body = response.json()
+    assert body["session_id"]
+    assert body["message"]["content"] == "你好"
 
 
 def test_event_visible_filters_by_session() -> None:

@@ -185,7 +185,7 @@ def send_message(
         raise
     return {
         "run": {"id": run_id, "status": "running"},
-        "session_id": session.id,
+        "session_id": message.session_id,
         "message": {
             "id": str(message.id),
             "kind": message.kind,
