@@ -8,9 +8,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from app.api.deps import get_projects, get_settings
-from app.api.task_runtime import dispatcher_for
+from app.api.task_runtime import dispatcher_for, review_for
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
+from app.orchestrator.review import ReviewError
 from app.scheduler.dispatcher import DispatcherError
 from app.storage.tasks import TaskStore
 
@@ -69,6 +70,7 @@ def get_task(
             "title": task.title,
             "state": task.state,
             "assignee_role_id": task.assignee_role_id,
+            "reviewer_role_id": task.reviewer_role_id,
             "dispatch_mode": task.dispatch_mode,
             "acceptance_criteria": task.acceptance_criteria,
             "dispatch_text": task.dispatch_text,
@@ -95,6 +97,64 @@ def start_task(
     except DispatcherError as exc:
         return {"error": str(exc)}
     return {"task_id": task_id, "started": started}
+
+
+@router.get("/api/projects/{project_id}/tasks/{task_id}/review")
+def get_review(
+    project_id: str,
+    task_id: str,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """人确认页：检查结论 + 任务摘要 + 产出文件清单。"""
+    projects.get(project_id)
+    # 服务重启后注册表为空，先确保编排初始化（与 start_task 同模式），否则 review_for 抛 500。
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    task = TaskStore(settings.state_db).get(project_id, task_id)
+    if task is None:
+        return {"error": "任务不存在"}
+    return {"detail": review_for(project_id).review_detail(task)}
+
+
+@router.post("/api/projects/{project_id}/tasks/{task_id}/accept")
+def accept_task(
+    project_id: str,
+    task_id: str,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """人确认通过：awaiting_human → accepted。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    task = TaskStore(settings.state_db).get(project_id, task_id)
+    if task is None:
+        return {"error": "任务不存在"}
+    try:
+        moved = review_for(project_id).accept(task)
+    except ReviewError as exc:
+        return {"error": str(exc)}
+    return {"task_id": task_id, "state": moved.state}
+
+
+@router.post("/api/projects/{project_id}/tasks/{task_id}/reject")
+def reject_task(
+    project_id: str,
+    task_id: str,
+    reason: str = "",
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """人驳回：awaiting_human → supervising，先复盘不直接返工。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    task = TaskStore(settings.state_db).get(project_id, task_id)
+    if task is None:
+        return {"error": "任务不存在"}
+    try:
+        moved = review_for(project_id).reject(task, reason=reason)
+    except ReviewError as exc:
+        return {"error": str(exc)}
+    return {"task_id": task_id, "state": moved.state}
 
 
 __all__ = ["router"]

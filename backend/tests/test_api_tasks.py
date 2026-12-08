@@ -57,3 +57,27 @@ def test_start_rejects_non_assigned(client: TestClient, tmp_path: Path) -> None:
     )
     response = client.post(f"/api/projects/demo/tasks/{task.id}/start")
     assert "error" in response.json()
+
+
+def test_review_endpoints_work_on_cold_start(client: TestClient, tmp_path: Path) -> None:
+    """服务重启后注册表为空，awaiting_human 的确认/驳回/详情仍应可用，不能 500。"""
+    from app.api import task_runtime
+
+    task_runtime.reset()  # 模拟冷启动：注册表清空
+    _project(client, tmp_path)
+    store = TaskStore(tmp_path / "workspace" / "state.db")
+    task = store.create(
+        project_id="demo", title="写文档", acceptance_criteria="有 README",
+        assignee_role_id="writer", reviewer_role_id="commander",
+    )
+    for target in (t.ASSIGNED, t.RUNNING, t.SUBMITTED, t.REVIEWING, t.AWAITING_HUMAN):
+        task = store.transition(project_id="demo", task_id=task.id, target=target, actor_type="system")
+
+    detail = client.get(f"/api/projects/demo/tasks/{task.id}/review")
+    assert detail.status_code == 200
+    assert "detail" in detail.json()
+
+    accepted = client.post(f"/api/projects/demo/tasks/{task.id}/accept")
+    assert accepted.status_code == 200
+    assert accepted.json()["state"] == t.ACCEPTED
+

@@ -41,13 +41,20 @@ class TaskPort:
         title: str,
         acceptance_criteria: str,
         assignee_role_id: str,
+        reviewer_role_id: str | None = None,
         dispatch_mode: str = t.DISPATCH_NOW,
         dispatch_text: str = "",
     ) -> dict[str, Any]:
-        """建任务并当场指派：验收标准与执行时机在这一步定下，之后冻结。"""
+        """建任务并当场指派；验收标准、执行与检查角色在这一步定下，之后冻结。"""
         roles = {role["id"] for role in self.list_roles()}
         if assignee_role_id not in roles:
             raise TaskPortError(f"角色不存在：{assignee_role_id}")
+        # 检查角色必须真实存在且不同于执行角色：自己查自己等于没有验收
+        if reviewer_role_id is not None:
+            if reviewer_role_id not in roles:
+                raise TaskPortError(f"检查角色不存在：{reviewer_role_id}")
+            if reviewer_role_id == assignee_role_id:
+                raise TaskPortError("检查角色不能与执行角色相同")
         mode = t.normalize_dispatch_mode(dispatch_mode)
         # 模型偶尔不填派单原文；此时用标题+标准拼一段，保证详情页不空白
         text = str(dispatch_text or "").strip() or f"{title}\n\n验收标准：{acceptance_criteria}"
@@ -55,6 +62,8 @@ class TaskPort:
             project_id=self._dispatcher.project_id,
             title=title,
             acceptance_criteria=acceptance_criteria,
+            assignee_role_id=assignee_role_id,
+            reviewer_role_id=reviewer_role_id,
             dispatch_mode=mode,
             dispatch_text=text,
         )
@@ -72,6 +81,7 @@ class TaskPort:
             "id": assigned.id,
             "state": assigned.state,
             "assignee_role_id": assigned.assignee_role_id,
+            "reviewer_role_id": assigned.reviewer_role_id,
             "dispatch_mode": assigned.dispatch_mode,
         }
 

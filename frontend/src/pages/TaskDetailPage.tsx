@@ -1,9 +1,9 @@
-/** 任务详情：看验收标准、执行记录与产出；排队任务可在这里放行。 */
+/** 任务详情：看验收标准、执行记录与产出；排队任务可放行，待确认任务可确认/驳回。 */
 import { useOutletContext, useParams } from 'react-router-dom'
-import { api, type Project } from '../api'
+import { api, type Project, type ReviewDetail } from '../api'
 import { useAsync } from '../components/useAsync'
 import { Button, Crumb, ErrorNote, Panel, StatusDot } from '../components/ui'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import './tasks.css'
 
 const MODE_TEXT: Record<string, string> = {
@@ -26,11 +26,30 @@ export default function TaskDetailPage() {
     () => api.getTask(projectId, taskId),
     [projectId, taskId],
   )
+  const task = data && 'task' in data ? data.task : null
+  const awaiting = task?.state === 'awaiting_human'
+
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>(null)
   const [actionNote, setActionNote] = useState<string | null>(null)
+  const [rejecting, setRejecting] = useState(false)
+  const [reason, setReason] = useState('')
+  const [review, setReview] = useState<ReviewDetail | null>(null)
 
-  const task = data && 'task' in data ? data.task : null
+  // 只有待确认状态才拉检查结论，避免每次进详情都多打一个接口。
+  useEffect(() => {
+    if (!awaiting) {
+      setReview(null)
+      return
+    }
+    let alive = true
+    api.getReview(projectId, taskId).then((result) => {
+      if (alive) setReview('detail' in result ? result.detail : null)
+    })
+    return () => {
+      alive = false
+    }
+  }, [awaiting, projectId, taskId])
 
   async function start() {
     setBusy(true)
@@ -44,6 +63,29 @@ export default function TaskDetailPage() {
         setActionNote('任务已启动或状态已变化，请刷新查看。')
         reload()
       } else {
+        reload()
+      }
+    } catch (cause) {
+      setActionError(cause)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function decide(accept: boolean) {
+    setBusy(true)
+    setActionError(null)
+    setActionNote(null)
+    try {
+      const result = accept
+        ? await api.acceptTask(projectId, taskId)
+        : await api.rejectTask(projectId, taskId, reason)
+      if ('error' in result) {
+        setActionError(new Error(result.error))
+      } else {
+        setActionNote(accept ? '已确认通过。' : '已驳回，进入上级复盘。')
+        setRejecting(false)
+        setReason('')
         reload()
       }
     } catch (cause) {
@@ -94,6 +136,77 @@ export default function TaskDetailPage() {
               <div><span className="label">更新时间</span><span className="mono">{readableTime(task.updated_at)}</span></div>
             </div>
           </Panel>
+
+          {awaiting ? (
+            <Panel title="人确认">
+              {!review ? (
+                <p className="empty">检查结论载入中…</p>
+              ) : (
+                <div className="review-block">
+                  <div className="review-verdict">
+                    <span className="label">检查结论</span>
+                    <span className={review.review?.passed ? 'verdict-pass' : 'verdict-fail'}>
+                      {review.review?.passed ? '通过' : '未通过'}
+                    </span>
+                    <span className="label mono">{review.review?.reviewer_role_id ?? '—'}</span>
+                  </div>
+                  <div>
+                    <span className="label">检查意见</span>
+                    <p className="pre-wrap">{review.review?.summary || '（检查角色未填写意见）'}</p>
+                    {review.review?.issues?.length ? (
+                      <ul className="review-issues">
+                        {review.review.issues.map((issue, index) => <li key={index}>{issue}</li>)}
+                      </ul>
+                    ) : null}
+                  </div>
+                  <div>
+                    <span className="label">执行摘要</span>
+                    <p className="pre-wrap">{review.summary || '（无摘要）'}</p>
+                  </div>
+                  <div>
+                    <span className="label">产出文件</span>
+                    {review.artifact_paths.length === 0 ? (
+                      <p className="empty">无产出文件。</p>
+                    ) : (
+                      <ul>
+                        {review.artifact_paths.map((path) => <li key={path} className="mono">{path}</li>)}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="review-actions">
+                    <Button variant="primary" onClick={() => decide(true)} disabled={busy}>
+                      {busy ? '处理中…' : '确认通过'}
+                    </Button>
+                    <Button variant="danger" onClick={() => setRejecting(true)} disabled={busy || rejecting}>
+                      驳回
+                    </Button>
+                  </div>
+                  {rejecting ? (
+                    <div className="reject-form">
+                      <label className="field">
+                        <span className="label">驳回理由（进入上级复盘）</span>
+                        <textarea
+                          value={reason}
+                          onChange={(event) => setReason(event.target.value)}
+                          rows={3}
+                          placeholder="说明哪里不达标，便于上级复盘"
+                        />
+                      </label>
+                      <div className="review-actions">
+                        <Button variant="danger" onClick={() => decide(false)} disabled={busy || !reason.trim()}>
+                          {busy ? '驳回中…' : '确认驳回'}
+                        </Button>
+                        <Button onClick={() => { setRejecting(false); setReason('') }} disabled={busy}>
+                          取消
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )}
+            </Panel>
+          ) : null}
+
           <Panel title="验收标准">
             <p className="pre-wrap">{task.acceptance_criteria}</p>
           </Panel>

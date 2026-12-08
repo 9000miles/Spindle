@@ -4,6 +4,9 @@ M1 的范围（用户拍板）：异角色并行用线程、写冲突靠 PathLoc
 总指挥派活时自己标执行时机；总指挥统筹资源的「等齐再放行、执行期锁定」屏障只留接口，
 M2 再实现。刻意不做数据库队列轮询：本地单用户，重启后不自动恢复 running
 是可接受的，写纸条排队只会多一层用不上的机制。
+
+任务提交后如何验收不归调度层管：通过 on_submitted 回调交给编排层（M2 的
+ReviewService）。调度层只认领域层的 Task，回调在 API 层接线，避免下层依赖上层。
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ from app.storage.locks import LockError, LockTimeout, PathLocks
 from app.storage.tasks import TaskStore
 
 EventSink = Callable[[str, str, str | None, dict], None]
+# 提交后的验收回调：只认领域层 Task，由编排层实现，调度层不反向依赖编排层
+SubmittedHook = Callable[[Task], None]
 
 
 class DispatcherError(RuntimeError):
@@ -53,6 +58,7 @@ class TaskDispatcher:
         project_id: str,
         project_dir: Path,
         publish: EventSink,
+        on_submitted: SubmittedHook | None = None,
     ) -> None:
         self._tasks = tasks
         self._locks = locks
@@ -61,6 +67,7 @@ class TaskDispatcher:
         self._project_id = project_id
         self._project_dir = project_dir
         self._publish = publish
+        self._on_submitted = on_submitted
         self._running: dict[str, str] = {}  # task_id -> run_id
         self._guard = threading.Lock()
 
@@ -176,6 +183,20 @@ class TaskDispatcher:
                 run_id,
                 {"task_id": task.id, "summary": turn.summary},
             )
+            if self._on_submitted is not None:
+                # 验收失败不能把已提交任务打回 blocked：它已是 SUBMITTED，
+                # 失败要留在那个状态给人看见，所以异常就地吞掉并记事件。
+                submitted = self._tasks.get(self._project_id, task.id) or task
+                try:
+                    self._on_submitted(submitted)
+                except Exception as exc:  # noqa: BLE001 - 回调来自编排层，错误要落事件而非中断调度
+                    self._events.append(
+                        project_id=self._project_id,
+                        type="review.failed",
+                        task_id=task.id,
+                        reason=str(exc),
+                    )
+                    self._publish(self._project_id, "review.failed", run_id, {"task_id": task.id, "reason": str(exc)})
         except LockTimeout as exc:
             self._block(task, run_id, str(exc))
         except Exception as exc:

@@ -127,6 +127,20 @@ export interface Task {
   updated_at: string
 }
 
+/** 人确认页：检查角色给出的结构化结论，随任务详情一起读。 */
+export interface ReviewDetail {
+  review: {
+    passed: boolean
+    summary: string
+    issues: string[]
+    reviewer_role_id: string | null
+    created_at: string
+  } | null
+  summary: string
+  artifact_paths: string[]
+  acceptance_criteria: string
+}
+
 export type MessageKind = 'user' | 'assistant' | 'system'
 
 export interface ChatMessage {
@@ -305,6 +319,23 @@ export const api = {
     request<{ task_id: string; started: boolean } | { error: string }>(
       `/api/projects/${projectId}/tasks/${taskId}/start`,
       { method: 'POST' },
+    ),
+
+  getReview: (projectId: string, taskId: string) =>
+    request<{ detail: ReviewDetail } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/review`,
+    ),
+
+  acceptTask: (projectId: string, taskId: string) =>
+    request<{ task_id: string; state: string } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/accept`,
+      { method: 'POST' },
+    ),
+
+  rejectTask: (projectId: string, taskId: string, reason: string) =>
+    request<{ task_id: string; state: string } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/reject`,
+      json({ reason }),
     ),
 
   getMessages: (projectId: string, sessionType?: string) =>

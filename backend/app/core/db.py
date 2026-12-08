@@ -99,6 +99,17 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks (project_id, state);
 
+CREATE TABLE IF NOT EXISTS reviews (
+    project_id         TEXT NOT NULL,
+    task_id            TEXT NOT NULL,
+    passed             INTEGER NOT NULL,
+    summary            TEXT NOT NULL DEFAULT '',
+    issues             TEXT NOT NULL DEFAULT '[]',
+    reviewer_role_id   TEXT,
+    created_at         TEXT NOT NULL,
+    PRIMARY KEY (project_id, task_id)
+);
+
 CREATE TABLE IF NOT EXISTS task_dependencies (
     task_id          TEXT NOT NULL,
     depends_on_task_id TEXT NOT NULL,

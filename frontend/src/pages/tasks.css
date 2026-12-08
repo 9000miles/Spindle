@@ -71,6 +71,47 @@
   white-space: pre-wrap;
 }
 
+/* 人确认：检查结论与确认/驳回操作 */
+.review-block {
+  display: grid;
+  gap: 14px;
+}
+
+.review-verdict {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.verdict-pass,
+.verdict-fail {
+  font-weight: 600;
+}
+
+.verdict-pass {
+  color: #4ade80;
+}
+
+.verdict-fail {
+  color: #f87171;
+}
+
+.review-issues {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.review-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.reject-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+
 @media (max-width: 720px) {
   .task-row {
     flex-wrap: wrap;
