@@ -112,6 +112,32 @@
   margin-top: 4px;
 }
 
+/* 上级复盘：四项草案编辑与决定 */
+.supervision-record {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid #2a313c;
+  border-radius: 8px;
+}
+
+.supervision-record-item {
+  display: grid;
+  gap: 4px;
+}
+
+.supervision-form {
+  display: grid;
+  gap: 10px;
+}
+
+.decision-options {
+  display: flex;
+  gap: 18px;
+  margin-top: 6px;
+}
+
 @media (max-width: 720px) {
   .task-row {
     flex-wrap: wrap;

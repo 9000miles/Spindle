@@ -1,6 +1,6 @@
 /** 任务详情：看验收标准、执行记录与产出；排队任务可放行，待确认任务可确认/驳回。 */
 import { useOutletContext, useParams } from 'react-router-dom'
-import { api, type Project, type ReviewDetail } from '../api'
+import { api, type Project, type ReviewDetail, type SupervisionDetail, type SupervisionDraft } from '../api'
 import { useAsync } from '../components/useAsync'
 import { Button, Crumb, ErrorNote, Panel, StatusDot } from '../components/ui'
 import { useEffect, useState } from 'react'
@@ -11,6 +11,19 @@ const MODE_TEXT: Record<string, string> = {
   piggyback: '捎带干',
   queued: '排队',
 }
+
+const DECISIONS: { value: SupervisionDraft['decision']; label: string }[] = [
+  { value: 'rework', label: '返工' },
+  { value: 'assigned', label: '换人' },
+  { value: 'escalated', label: '上报' },
+]
+
+const SUPERVISION_FIELDS: { key: keyof SupervisionDraft; label: string }[] = [
+  { key: 'task_definition', label: '任务定义' },
+  { key: 'assignment', label: '指派' },
+  { key: 'support', label: '支持' },
+  { key: 'organization', label: '组织' },
+]
 
 /** ISO 时间串转本地可读格式；空值给占位。 */
 function readableTime(iso: string): string {
@@ -35,6 +48,9 @@ export default function TaskDetailPage() {
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
   const [review, setReview] = useState<ReviewDetail | null>(null)
+  const supervising = task?.state === 'supervising'
+  const [supervision, setSupervision] = useState<SupervisionDetail | null>(null)
+  const [draft, setDraft] = useState<SupervisionDraft | null>(null)
 
   // 只有待确认状态才拉检查结论，避免每次进详情都多打一个接口。
   useEffect(() => {
@@ -50,6 +66,58 @@ export default function TaskDetailPage() {
       alive = false
     }
   }, [awaiting, projectId, taskId])
+
+  // 复盘状态才拉检查意见与已确认记录，避免每次进详情多打接口。
+  useEffect(() => {
+    if (!supervising) {
+      setSupervision(null)
+      setDraft(null)
+      return
+    }
+    let alive = true
+    api.getSupervision(projectId, taskId).then((result) => {
+      if (alive) setSupervision('detail' in result ? result.detail : null)
+    })
+    return () => {
+      alive = false
+    }
+  }, [supervising, projectId, taskId])
+
+  async function draftSupervision() {
+    setBusy(true)
+    setActionError(null)
+    try {
+      const result = await api.draftSupervision(projectId, taskId)
+      if ('error' in result) {
+        setActionError(new Error(result.error))
+      } else {
+        setDraft(result.draft)
+      }
+    } catch (cause) {
+      setActionError(cause)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmSupervision() {
+    if (!draft) return
+    setBusy(true)
+    setActionError(null)
+    try {
+      const result = await api.confirmSupervision(projectId, taskId, draft)
+      if ('error' in result) {
+        setActionError(new Error(result.error))
+      } else {
+        setActionNote('复盘已确认，任务按决定流转。')
+        reload()
+      }
+    } catch (cause) {
+      setActionError(cause)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function start() {
     setBusy(true)
@@ -203,6 +271,101 @@ export default function TaskDetailPage() {
                     </div>
                   ) : null}
                 </div>
+              )}
+            </Panel>
+          ) : null}
+
+          {supervising ? (
+            <Panel title="上级复盘">
+              {!supervision ? (
+                <p className="empty">复盘依据载入中…</p>
+              ) : (
+                <>
+                  <div className="review-block">
+                    <div>
+                      <span className="label">检查意见</span>
+                      <p className="pre-wrap">{supervision.review?.summary || '（无意见）'}</p>
+                      {supervision.review?.issues?.length ? (
+                        <ul className="review-issues">
+                          {supervision.review.issues.map((issue, index) => <li key={index}>{issue}</li>)}
+                        </ul>
+                      ) : null}
+                    </div>
+                    <div>
+                      <span className="label">执行摘要</span>
+                      <p className="pre-wrap">{supervision.summary || '（无摘要）'}</p>
+                    </div>
+                  </div>
+
+                  {supervision.reviewed.length ? (
+                    <div className="supervision-record">
+                      <span className="label">已确认的复盘</span>
+                      {supervision.reviewed.map((event) => (
+                        <div key={event.id} className="supervision-record-item">
+                          <span className="mono">{readableTime(event.created_at)}</span>
+                          <p className="pre-wrap">{event.payload.conclusion || '（无结论）'}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {!draft ? (
+                    <div className="review-actions">
+                      <Button onClick={draftSupervision} disabled={busy}>
+                        {busy ? '生成中…' : '生成复盘草案'}
+                      </Button>
+                      <span className="label">由总指挥按四项出初稿，你可编辑后决定</span>
+                    </div>
+                  ) : (
+                    <div className="supervision-form">
+                      {SUPERVISION_FIELDS.map((field) => (
+                        <label key={field.key} className="field">
+                          <span className="label">{field.label}</span>
+                          <textarea
+                            value={draft[field.key] as string}
+                            onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
+                            rows={2}
+                          />
+                        </label>
+                      ))}
+                      <label className="field">
+                        <span className="label">复盘结论（必填）</span>
+                        <textarea
+                          value={draft.conclusion}
+                          onChange={(event) => setDraft({ ...draft, conclusion: event.target.value })}
+                          rows={2}
+                        />
+                      </label>
+                      <div className="field">
+                        <span className="label">决定</span>
+                        <div className="decision-options">
+                          {DECISIONS.map((option) => (
+                            <label key={option.value}>
+                              <input
+                                type="radio"
+                                name="decision"
+                                value={option.value}
+                                checked={draft.decision === option.value}
+                                onChange={() => setDraft({ ...draft, decision: option.value })}
+                              />
+                              {option.label}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="review-actions">
+                        <Button
+                          variant="primary"
+                          onClick={confirmSupervision}
+                          disabled={busy || !draft.conclusion.trim()}
+                        >
+                          {busy ? '确认中…' : '确认复盘'}
+                        </Button>
+                        <Button onClick={() => setDraft(null)} disabled={busy}>放弃草案</Button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </Panel>
           ) : null}

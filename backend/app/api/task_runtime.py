@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from app.api.chat import publish
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
 from app.orchestrator.review import ReviewService
+from app.orchestrator.supervision import SupervisionService
 from app.scheduler.dispatcher import TaskDispatcher
 from app.storage.events import EventStore
 from app.storage.locks import PathLocks
@@ -21,6 +23,7 @@ from app.storage.tasks import TaskStore
 
 _REGISTRY: dict[str, TaskDispatcher] = {}
 _REVIEWS: dict[str, ReviewService] = {}
+_SUPERVISIONS: dict[str, SupervisionService] = {}
 _GUARD = threading.Lock()
 
 
@@ -39,14 +42,23 @@ def dispatcher_for(
         tasks = TaskStore(settings.state_db)
         events = EventStore(settings.state_db)
         publish_sink = lambda pid, kind, run_id, payload: publish(pid, kind, run_id or "", payload)
+        review_store = ReviewStore(settings.state_db)
+        # 前向声明回调：dispatcher 建好后回填，避免 review 先于 dispatcher 构造
+        release_holder: list[Callable[[], None]] = []
+
+        def release_ready() -> None:
+            if release_holder:
+                release_holder[0]()
+
         review = ReviewService(
             tasks=tasks,
-            reviews=ReviewStore(settings.state_db),
+            reviews=review_store,
             events=events,
             home=settings.home,
             project_id=project_id,
             project_dir=project_dir,
             publish=publish_sink,
+            on_settled=release_ready,
         )
         dispatcher = TaskDispatcher(
             tasks=tasks,
@@ -58,8 +70,19 @@ def dispatcher_for(
             publish=publish_sink,
             on_submitted=review.run_review,
         )
+        release_holder.append(dispatcher.release_ready)
+        supervision = SupervisionService(
+            tasks=tasks,
+            reviews=review_store,
+            events=events,
+            home=settings.home,
+            project_id=project_id,
+            project_dir=project_dir,
+            on_decided=lambda moved: dispatcher.restart(moved),
+        )
         _REGISTRY[project_id] = dispatcher
         _REVIEWS[project_id] = review
+        _SUPERVISIONS[project_id] = supervision
         return dispatcher
 
 
@@ -72,11 +95,21 @@ def review_for(project_id: str) -> ReviewService:
     return review
 
 
+def supervision_for(project_id: str) -> SupervisionService:
+    """取该项目的复盘编排；必须先通过 dispatcher_for 初始化。"""
+    with _GUARD:
+        service = _SUPERVISIONS.get(project_id)
+    if service is None:
+        raise RuntimeError(f"项目 {project_id} 的复盘编排尚未初始化")
+    return service
+
+
 def reset() -> None:
     """仅供测试清空注册表。"""
     with _GUARD:
         _REGISTRY.clear()
         _REVIEWS.clear()
+        _SUPERVISIONS.clear()
 
 
-__all__ = ["dispatcher_for", "review_for", "reset"]
+__all__ = ["dispatcher_for", "reset", "review_for", "supervision_for"]

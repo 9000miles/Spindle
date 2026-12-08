@@ -6,9 +6,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 
 from app.api.deps import get_projects, get_settings
-from app.api.task_runtime import dispatcher_for, review_for
+from app.api.task_runtime import dispatcher_for, review_for, supervision_for
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
 from app.orchestrator.review import ReviewError
@@ -16,6 +17,17 @@ from app.scheduler.dispatcher import DispatcherError
 from app.storage.tasks import TaskStore
 
 router = APIRouter(tags=["tasks"])
+
+
+class SupervisionConfirm(BaseModel):
+    """人确认复盘的表单：四项可编辑，结论必填，决定三选一。"""
+
+    task_definition: str = ""
+    assignment: str = ""
+    support: str = ""
+    organization: str = ""
+    conclusion: str = ""
+    decision: str = "rework"
 
 
 def _store(settings: Settings = Depends(get_settings)) -> TaskStore:
@@ -153,6 +165,63 @@ def reject_task(
     try:
         moved = review_for(project_id).reject(task, reason=reason)
     except ReviewError as exc:
+        return {"error": str(exc)}
+    return {"task_id": task_id, "state": moved.state}
+
+
+@router.get("/api/projects/{project_id}/tasks/{task_id}/supervision")
+def get_supervision(
+    project_id: str,
+    task_id: str,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """复盘页：检查意见 + 执行摘要 + 已确认的复盘记录。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    task = TaskStore(settings.state_db).get(project_id, task_id)
+    if task is None:
+        return {"error": "任务不存在"}
+    return {"detail": supervision_for(project_id).detail(task)}
+
+
+@router.post("/api/projects/{project_id}/tasks/{task_id}/supervision/draft")
+def draft_supervision(
+    project_id: str,
+    task_id: str,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """总指挥出四项复盘草案，人可编辑；不落库。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    task = TaskStore(settings.state_db).get(project_id, task_id)
+    if task is None:
+        return {"error": "任务不存在"}
+    try:
+        draft = supervision_for(project_id).draft(task)
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+    return {"draft": draft}
+
+
+@router.post("/api/projects/{project_id}/tasks/{task_id}/supervision/confirm")
+def confirm_supervision(
+    project_id: str,
+    task_id: str,
+    body: SupervisionConfirm,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """人确认复盘：supervising → rework/assigned/escalated，决定返工则自动重跑。"""
+    projects.get(project_id)
+    dispatcher_for(project_id, settings=settings, projects=projects)
+    task = TaskStore(settings.state_db).get(project_id, task_id)
+    if task is None:
+        return {"error": "任务不存在"}
+    try:
+        moved = supervision_for(project_id).confirm(task, body.model_dump())
+    except RuntimeError as exc:
         return {"error": str(exc)}
     return {"task_id": task_id, "state": moved.state}
 

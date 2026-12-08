@@ -42,6 +42,7 @@ class ReviewService:
         project_id: str,
         project_dir: Path,
         publish: EventSink,
+        on_settled: Callable[[], None] | None = None,
     ) -> None:
         self._tasks = tasks
         self._reviews = reviews
@@ -50,6 +51,7 @@ class ReviewService:
         self._project_id = project_id
         self._project_dir = project_dir
         self._publish = publish
+        self._on_settled = on_settled
 
     def run_review(self, task: t.Task) -> dict[str, Any]:
         """任务提交后跑一轮检查：submitted → reviewing → awaiting_human/supervising。"""
@@ -109,6 +111,8 @@ class ReviewService:
             actor_type="human", actor_id=decided_by, reason="人确认通过",
         )
         self._emit("task.accepted", task.id, {"task_id": task.id, "decided_by": decided_by})
+        if self._on_settled is not None:
+            self._on_settled()  # 依赖已验收，放行被屏障拦住的下游任务
         return moved
 
     def reject(self, task: t.Task, *, decided_by: str = "human", reason: str = "") -> t.Task:

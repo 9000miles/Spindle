@@ -1,12 +1,12 @@
 """最小调度器：把已指派的任务跑起来。
 
-M1 的范围（用户拍板）：异角色并行用线程、写冲突靠 PathLocks 排队、
-总指挥派活时自己标执行时机；总指挥统筹资源的「等齐再放行、执行期锁定」屏障只留接口，
-M2 再实现。刻意不做数据库队列轮询：本地单用户，重启后不自动恢复 running
+异角色并行用线程、写冲突靠 PathLocks 排队、总指挥派活时自己标执行时机。
+M2 补上资源统筹屏障：依赖任务全 accepted 才放行（等齐），执行期按写路径锁定，
+全局并发上限默认 4。刻意不做数据库队列轮询：本地单用户，重启后不自动恢复 running
 是可接受的，写纸条排队只会多一层用不上的机制。
 
-任务提交后如何验收不归调度层管：通过 on_submitted 回调交给编排层（M2 的
-ReviewService）。调度层只认领域层的 Task，回调在 API 层接线，避免下层依赖上层。
+任务提交后的验收、复盘后的重新调度都不归调度层管：通过 on_submitted / on_decided
+回调交给编排层。调度层只认领域层的 Task，回调在 API 层接线，避免下层依赖上层。
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from app.domain.task import (
     DISPATCH_NOW,
     ASSIGNED,
     BLOCKED,
+    REWORK,
     RUNNING,
     SUBMITTED,
     Task,
@@ -42,6 +43,10 @@ class DispatcherError(RuntimeError):
     """调度相关的用户可见错误。"""
 
 
+# 全局同时运行上限；与 Docs/设计/角色与运行时.md 的 max_parallel_runs=4 对齐
+DEFAULT_MAX_PARALLEL_RUNS = 4
+
+
 class TaskDispatcher:
     """任务调度：指派即起后台线程，写冲突排队，排队任务等人触发。
 
@@ -59,6 +64,7 @@ class TaskDispatcher:
         project_dir: Path,
         publish: EventSink,
         on_submitted: SubmittedHook | None = None,
+        max_parallel_runs: int = DEFAULT_MAX_PARALLEL_RUNS,
     ) -> None:
         self._tasks = tasks
         self._locks = locks
@@ -68,7 +74,9 @@ class TaskDispatcher:
         self._project_dir = project_dir
         self._publish = publish
         self._on_submitted = on_submitted
+        self._max_parallel = max(1, max_parallel_runs)
         self._running: dict[str, str] = {}  # task_id -> run_id
+        self._waiting: set[str] = set()  # 被屏障拦住、等齐放行的任务
         self._guard = threading.Lock()
 
     def dispatch(self, task: Task) -> bool:
@@ -104,12 +112,52 @@ class TaskDispatcher:
         with self._guard:
             return dict(self._running)
 
+    def restart(self, task: Task) -> bool:
+        """复盘决定返工后重新起运行；绕过 dispatch_mode，返工必须立刻执行。"""
+        return self._start(task, load_framework(self._project_dir))
+
+    def release_ready(self) -> None:
+        """放行等待中的任务：依赖已验收或并发有空位时起运行。
+
+        由人确认任务（accept）后调用；一个运行结束时也会兜底调用一次。
+        """
+        with self._guard:
+            waiting = list(self._waiting)
+            self._waiting.clear()
+        if not waiting:
+            return
+        framework = load_framework(self._project_dir)
+        for task_id in waiting:
+            task = self._tasks.get(self._project_id, task_id)
+            if task is not None and task.state in (ASSIGNED, REWORK):
+                self._start(task, framework)
+
+    def _defer(self, task: Task, reason: str) -> bool:
+        """拦住任务、记一条等待事件；等齐后由 release_ready 放行。"""
+        with self._guard:
+            self._waiting.add(task.id)
+        self._events.append(
+            project_id=self._project_id,
+            type="barrier.waiting",
+            task_id=task.id,
+            reason=reason,
+        )
+        return False
+
     def _start(self, task: Task, framework: Framework) -> bool:
+        # 屏障：依赖任务全 accepted 才放行，没齐就拦住，绝不带着未完成依赖开工。
+        if not self._tasks.deps_ready(self._project_id, task.id):
+            return self._defer(task, "依赖任务尚未全部验收通过")
+
         with self._guard:
             if task.id in self._running:
                 return False
+            full = len(self._running) >= self._max_parallel
             run_id = f"run_{task.id}_{uuid.uuid4().hex[:12]}"
-            self._running[task.id] = run_id
+            if not full:
+                self._running[task.id] = run_id
+        if full:
+            return self._defer(task, "同时运行的任务数已达上限")
 
         thread = threading.Thread(
             target=self._run,
@@ -128,6 +176,7 @@ class TaskDispatcher:
             if task:
                 self._block(task, run_id, "指派的角色已不存在")
             self._finish(task_id)
+            self.release_ready()
             return
         acquired: list[str] = []
         try:
@@ -153,9 +202,8 @@ class TaskDispatcher:
                     task_id=task.id,
                     run_id=run_id,
                 )
-            else:
-                # 总指挥资源统筹屏障接口：M2 在这里等齐依赖任务、执行期锁定
-                self._barrier(task, run_id)
+            # 拿到锁（或无需锁）才放行：等齐在 _start 完成，这里播报执行期锁定
+            self._barrier(task, run_id, acquired)
 
             turn = executor.run_task(
                 resolved,
@@ -205,10 +253,20 @@ class TaskDispatcher:
             for path in acquired:
                 self._locks.release(run_id)
             self._finish(task_id)
+            # 一个运行结束可能腾出并发空位，兜底再放一次等待任务
+            self.release_ready()
 
-    def _barrier(self, task: Task, run_id: str) -> None:
-        """总指挥资源统筹屏障接口：M2 实现「等齐再放行、执行期锁定」，M1 空实现。"""
-        # shortcut: M1 无屏障；M2 在这里等齐依赖任务并在执行期禁止写入
+    def _barrier(self, task: Task, run_id: str, write_paths: list[str]) -> None:
+        """执行期锁定播报：写路径已在 _run 里通过 PathLocks 独占，这里让前端看得见。
+
+        等齐发生在 _start（依赖未 accepted 不放行），这里不重复检查。
+        """
+        self._publish(
+            self._project_id,
+            "barrier.released",
+            run_id,
+            {"task_id": task.id, "write_paths": write_paths},
+        )
 
     def _forward(self, task_id: str, run_id: str, event: dict) -> None:
         kind = event.get("kind")
@@ -235,6 +293,7 @@ class TaskDispatcher:
     def _finish(self, task_id: str) -> None:
         with self._guard:
             self._running.pop(task_id, None)
+            self._waiting.discard(task_id)
 
 
 def _write_paths(definition: dict) -> list[str]:
@@ -247,4 +306,4 @@ def _write_paths(definition: dict) -> list[str]:
     return [str(item) for item in raw if isinstance(item, str)]
 
 
-__all__ = ["DispatcherError", "TaskDispatcher"]
+__all__ = ["DEFAULT_MAX_PARALLEL_RUNS", "DispatcherError", "TaskDispatcher"]

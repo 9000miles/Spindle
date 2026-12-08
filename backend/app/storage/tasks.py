@@ -14,6 +14,8 @@ from typing import Any
 from app.core.clock import now_iso
 from app.core.db import init_db
 from app.domain.task import (
+    NEEDS_SUPERVISION,
+    SUPERVISING,
     Task,
     TaskError,
     check_transition,
@@ -130,10 +132,12 @@ class TaskStore:
         artifact_paths: list[str] | None = None,
         attempt: int | None = None,
         assignee_role_id: str | None = None,
+        supervision: dict[str, Any] | None = None,
     ) -> Task:
         """迁移状态并在同一事务写 task.state_changed 事件。
 
         校验在事务内重读当前状态后做，避免两个请求同时把 created 迁到 assigned。
+        离开 supervising 的目标状态必须有 supervision 复盘结论，事件与迁移同事务。
         """
         conn = init_db(self._db_path)
         try:
@@ -146,6 +150,14 @@ class TaskStore:
                 raise TaskError(f"任务不存在：{task_id}")
             current = row["state"]
             check_transition(current, target)
+            # 离开复盘必须先进过复盘：从 supervising 去 rework/assigned/escalated 必须带结论。
+            # 只对「离开 supervising」设限；escalated → assigned 是人另行决定的路径，不属复盘。
+            if current == SUPERVISING and target in NEEDS_SUPERVISION and not supervision:
+                conn.rollback()
+                raise TaskError(
+                    f"任务必须先经上级复盘才能从 {current} 进入 {target}；"
+                    "请在 supervising 状态提交四项复盘结论"
+                )
             stamp = now_iso()
             sets = ["state = ?", "updated_at = ?"]
             values: list[Any] = [target, stamp]
@@ -177,6 +189,22 @@ class TaskStore:
                     stamp,
                 ),
             )
+            if supervision:
+                # 复盘结论与状态迁移同事务：事件流重建时不会出现「已返工但无复盘」。
+                conn.execute(
+                    """INSERT INTO events
+                       (project_id, task_id, type, actor_type, actor_id, reason, payload, created_at)
+                       VALUES (?, ?, 'supervision.reviewed', ?, ?, ?, ?, ?)""",
+                    (
+                        project_id,
+                        task_id,
+                        actor_type,
+                        actor_id,
+                        reason,
+                        json.dumps(supervision, ensure_ascii=False),
+                        stamp,
+                    ),
+                )
             conn.commit()
         finally:
             conn.close()
@@ -218,6 +246,10 @@ class TaskStore:
         """依赖全部 accepted 的 assigned 任务才算就绪；这是入队条件。"""
         rows = self.list(project_id, state="assigned", limit=500)
         return [task for task in rows if self._deps_accepted(project_id, task.id)]
+
+    def deps_ready(self, project_id: str, task_id: str) -> bool:
+        """barrier 用：该任务依赖是否全部验收通过，没齐就不能开工。"""
+        return self._deps_accepted(project_id, task_id)
 
     def _deps_accepted(self, project_id: str, task_id: str) -> bool:
         for dep_id in self.dependencies(task_id):

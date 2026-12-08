@@ -108,7 +108,7 @@ export interface ModelTestResult {
 export type TaskState =
   | 'created' | 'assigned' | 'running' | 'submitted' | 'reviewing'
   | 'supervising' | 'rework' | 'awaiting_human' | 'accepted'
-  | 'blocked' | 'cancelled'
+  | 'escalated' | 'blocked' | 'cancelled'
 export type DispatchMode = 'now' | 'piggyback' | 'queued'
 
 export interface Task {
@@ -139,6 +139,34 @@ export interface ReviewDetail {
   summary: string
   artifact_paths: string[]
   acceptance_criteria: string
+}
+
+/** 复盘页：检查意见、摘要与已确认的复盘记录。 */
+export interface SupervisionDetail {
+  review: {
+    passed: boolean
+    summary: string
+    issues: string[]
+    reviewer_role_id: string | null
+    created_at: string
+  } | null
+  summary: string
+  acceptance_criteria: string
+  reviewed: {
+    id: number
+    payload: Record<string, string>
+    created_at: string
+  }[]
+}
+
+/** 四项复盘草案；人可编辑后确认。 */
+export interface SupervisionDraft {
+  task_definition: string
+  assignment: string
+  support: string
+  organization: string
+  conclusion: string
+  decision: 'rework' | 'assigned' | 'escalated'
 }
 
 export type MessageKind = 'user' | 'assistant' | 'system'
@@ -336,6 +364,23 @@ export const api = {
     request<{ task_id: string; state: string } | { error: string }>(
       `/api/projects/${projectId}/tasks/${taskId}/reject`,
       json({ reason }),
+    ),
+
+  getSupervision: (projectId: string, taskId: string) =>
+    request<{ detail: SupervisionDetail } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/supervision`,
+    ),
+
+  draftSupervision: (projectId: string, taskId: string) =>
+    request<{ draft: SupervisionDraft } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/supervision/draft`,
+      { method: 'POST' },
+    ),
+
+  confirmSupervision: (projectId: string, taskId: string, draft: SupervisionDraft) =>
+    request<{ task_id: string; state: string } | { error: string }>(
+      `/api/projects/${projectId}/tasks/${taskId}/supervision/confirm`,
+      json(draft),
     ),
 
   getMessages: (projectId: string, sessionType?: string) =>

@@ -16,6 +16,7 @@ const STATE_TEXT: Record<TaskState, string> = {
   rework: '返工',
   awaiting_human: '待人确认',
   accepted: '已验收',
+  escalated: '已上报',
   blocked: '受阻',
   cancelled: '已取消',
 }

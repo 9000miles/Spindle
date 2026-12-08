@@ -1,0 +1,127 @@
+"""上级复盘编排：草案给人确认，确认后按决定带着复盘结论离开 supervising。
+
+只依赖领域层、存储层与运行时草案入口，不碰 Web 框架、不碰调度器。
+确认后若要重新执行（rework/reassign），通过注入的 on_decided 回调交给调度层，
+避免编排层反向依赖调度层。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable
+
+from app.domain import task as t
+from app.domain.supervision import (
+    SupervisionError,
+    SupervisionReview,
+)
+from app.models import config as model_config
+from app.runtime import supervision as supervision_runtime
+from app.storage.events import EventStore
+from app.storage.reviews import ReviewStore
+from app.storage.tasks import TaskStore
+
+# 决定后的调度回调：只认领域层 Task，由 API 层接线到 dispatcher
+DecidedHook = Callable[[t.Task], None]
+
+
+class SupervisionServiceError(RuntimeError):
+    """复盘阶段的用户可见错误。"""
+
+
+class SupervisionService:
+    """把复盘草案与人确认编排成确定性状态迁移。"""
+
+    def __init__(
+        self,
+        *,
+        tasks: TaskStore,
+        reviews: ReviewStore,
+        events: EventStore,
+        home: Path,
+        project_id: str,
+        project_dir: Path,
+        on_decided: DecidedHook | None = None,
+    ) -> None:
+        self._tasks = tasks
+        self._reviews = reviews
+        self._events = events
+        self._home = home
+        self._project_id = project_id
+        self._project_dir = project_dir
+        self._on_decided = on_decided
+
+    def draft(self, task: t.Task) -> dict[str, Any]:
+        """总指挥出四项草案；只有 supervising 状态才能复盘。"""
+        self._require_supervising(task)
+        resolved = model_config.resolve(
+            self._home,
+            project_model=model_config.read_project_model_field(self._project_dir),
+        )
+        review = self._reviews.get(self._project_id, task.id) or {}
+        return supervision_runtime.draft_review(
+            resolved,
+            title=task.title,
+            criteria=task.acceptance_criteria,
+            issues="、".join(review.get("issues") or []) or review.get("summary") or "",
+            summary=task.summary,
+        )
+
+    def confirm(
+        self,
+        task: t.Task,
+        payload: dict[str, Any],
+        *,
+        decided_by: str = "human",
+    ) -> t.Task:
+        """人确认复盘：supervising → rework/assigned/escalated，复盘与迁移同事务。"""
+        self._require_supervising(task)
+        try:
+            review = SupervisionReview(
+                task_definition=str(payload.get("task_definition") or ""),
+                assignment=str(payload.get("assignment") or ""),
+                support=str(payload.get("support") or ""),
+                organization=str(payload.get("organization") or ""),
+                conclusion=str(payload.get("conclusion") or ""),
+                decision=str(payload.get("decision") or ""),
+            )
+            review.validate()
+        except SupervisionError as exc:
+            raise SupervisionServiceError(str(exc)) from exc
+
+        moved = self._tasks.transition(
+            project_id=self._project_id,
+            task_id=task.id,
+            target=review.decision,
+            actor_type="human",
+            actor_id=decided_by,
+            reason=review.conclusion,
+            supervision=review.to_payload(),
+        )
+        if review.decision in (t.REWORK, t.ASSIGNED) and self._on_decided is not None:
+            # rework/assigned 需要重新起 run；escalated 等人处置，不自动跑。
+            self._on_decided(moved)
+        return moved
+
+    def detail(self, task: t.Task) -> dict[str, Any]:
+        """任务详情页：复盘时给人看检查意见与执行摘要，作为四项复盘的依据。"""
+        review = self._reviews.get(self._project_id, task.id) or {}
+        events = self._events.after(self._project_id, 0)
+        reviewed = [
+            event for event in events
+            if event["task_id"] == task.id and event["type"] == "supervision.reviewed"
+        ]
+        return {
+            "review": review,
+            "summary": task.summary,
+            "acceptance_criteria": task.acceptance_criteria,
+            "reviewed": reviewed,
+        }
+
+    @staticmethod
+    def _require_supervising(task: t.Task) -> None:
+        if task.state != t.SUPERVISING:
+            raise SupervisionServiceError(f"只有复盘中的任务能操作，当前是 {task.state}")
+
+
+__all__ = ["SupervisionService", "SupervisionServiceError"]
