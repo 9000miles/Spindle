@@ -148,6 +148,9 @@ export interface ChatHistory {
   session_id: string | null
   /** 事件游标：接事件流时用它，避免把历史事件当成正在发生。 */
   cursor: number
+  /** 会话显示名与群成员：进入已有群聊时带出，避免显示随机 id。 */
+  session_name: string | null
+  members: string[]
   messages: ChatMessage[]
 }
 
@@ -159,6 +162,8 @@ export interface ChatRun {
 /** 对话块：每个会话最近一条往来，供总指挥页一屏总览。 */
 export interface ConversationSummary {
   session_type: string
+  name: string | null
+  members?: string[]
   last_kind: MessageKind
   last_content: string
   last_at: string
@@ -320,7 +325,15 @@ export const api = {
       { method: 'POST', ...json(members?.length ? { content, members } : { content }) },
     ),
 
+  /** 群聊改名：手动名覆盖自动名；session_type 形如 group:<id>。 */
+  renameSession: (projectId: string, sessionType: string, name: string) =>
+    request<{ session_type: string; name: string }>(
+      `/api/projects/${projectId}/chat/name?session_type=${encodeURIComponent(sessionType)}`,
+      { method: 'PUT', ...json({ name }) },
+    ),
+
   /** 事件流地址；浏览器自带断线重连，游标走标准 Last-Event-ID 头。 */
+
   streamUrl: (projectId: string, cursor: number) =>
     `/api/projects/${projectId}/events/stream?after=${cursor}`,
 }

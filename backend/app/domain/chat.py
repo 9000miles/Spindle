@@ -37,6 +37,7 @@ class Session:
     status: str
     created_at: str
     last_active_at: str
+    name: str | None = None
 
 
 @dataclass(frozen=True)

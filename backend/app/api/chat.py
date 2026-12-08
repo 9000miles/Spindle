@@ -203,6 +203,7 @@ def list_messages(
     projects: ProjectService = Depends(get_projects),
     service: ChatService = Depends(_service),
     events: EventStore = Depends(_event_store),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
     """会话历史；会话在首次发消息时才有，没有就返回空列表。
 
@@ -210,9 +211,12 @@ def list_messages(
     """
     projects.get(project_id)
     session = service.session()
+    store = ChatStore(settings.state_db)
     return {
         "session_id": session.id if session else None,
         "cursor": events.latest_id(project_id),
+        "session_name": session.name if session else None,
+        "members": store.group_members(session.id) if session and session_type.startswith(GROUP_SESSION_PREFIX) else [],
         "messages": [
             {
                 "id": str(item.id),
@@ -225,6 +229,30 @@ def list_messages(
             for item in (service.history() if session else [])
         ],
     }
+
+
+class RenameBody(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+@router.put("/api/projects/{project_id}/chat/name")
+def rename_session(
+    project_id: str,
+    body: RenameBody,
+    session_type: str = SESSION_COMMANDER,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """改会话显示名；只接受群聊会话，名字去掉首尾空白。"""
+    projects.get(project_id)
+    session_type = normalize_session_type(session_type)
+    if not session_type.startswith(GROUP_SESSION_PREFIX):
+        raise ChatError("只有群聊可以改名")
+    name = body.name.strip()
+    if not name:
+        raise ChatError("群聊名字不能为空")
+    session = ChatStore(settings.state_db).rename_session(project_id, session_type, name)
+    return {"session_type": session_type, "name": session.name}
 
 
 @router.get("/api/projects/{project_id}/conversations")

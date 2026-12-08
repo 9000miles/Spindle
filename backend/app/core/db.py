@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     type           TEXT NOT NULL,
     thread_id      TEXT,
     status         TEXT NOT NULL DEFAULT 'idle',
+    name           TEXT,
     created_at     TEXT NOT NULL,
     last_active_at TEXT NOT NULL
 );
@@ -131,6 +132,8 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     conn.executescript(SCHEMA)
     # 老库缺列时显式补上，避免升级后一用任务就报错
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
+    if "name" not in {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}:
+        conn.execute("ALTER TABLE sessions ADD COLUMN name TEXT")
     if "dispatch_mode" not in columns:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN dispatch_mode TEXT NOT NULL DEFAULT 'now'"

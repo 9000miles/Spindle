@@ -32,9 +32,14 @@ export default function ChatPage() {
   const [picked, setPicked] = useState<string[]>([])
   const [mentionOpen, setMentionOpen] = useState(false)
   const [groupCreated, setGroupCreated] = useState(false)
+  const [mentionQuery, setMentionQuery] = useState('')
+  const [renaming, setRenaming] = useState(false)
+  const [nameDraft, setNameDraft] = useState('')
+  const [nameError, setNameError] = useState('')
 
   const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
   const roles = (org.data?.roles ?? []).filter((role) => role.type !== 'commander')
+  const titleById = new Map((org.data?.roles ?? []).map((role) => [role.id, role.title]))
 
   const sessionType = target?.groupId
     ? `group:${target.groupId}`
@@ -66,7 +71,10 @@ export default function ChatPage() {
     setPanelOpen(false)
     setPicked([])
     setMentionOpen(false)
+    setMentionQuery('')
     setGroupCreated(false)
+    setRenaming(false)
+    setNameError('')
   }
   const enterRoleById = (roleId: string) => {
     enterRole(
@@ -79,6 +87,9 @@ export default function ChatPage() {
     setDrawer(null)
     setTarget({ groupId: gid, from: 'group' })
     setPanelOpen(false)
+    setMentionOpen(false)
+    setRenaming(false)
+    setNameError('')
     // 已存在的群，成员已在后端首条消息里，无需重传。
     setGroupCreated(true)
   }
@@ -86,13 +97,57 @@ export default function ChatPage() {
     setTarget(null)
     setPicked([])
     setMentionOpen(false)
+    setMentionQuery('')
     setGroupCreated(false)
+    setRenaming(false)
+    setNameError('')
   }
 
   const togglePick = (id: string) => {
     setPicked((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
     )
+  }
+
+  // 输入 @ 即弹角色列表；@ 后面的字作为筛选词，方便在多角色项目里找人。
+  const onDraftChange = (value: string) => {
+    session.setDraft(value)
+    const at = value.lastIndexOf('@')
+    if (at >= 0 && !value.slice(at + 1).includes(' ')) {
+      setMentionQuery(value.slice(at + 1))
+      setMentionOpen(true)
+    } else {
+      setMentionQuery('')
+    }
+  }
+  const filteredRoles = roles.filter((role) =>
+    `${role.title} ${role.id}`.toLowerCase().includes(mentionQuery.toLowerCase()),
+  )
+
+  // 群聊标题：手动名优先，否则用成员名自动拼，最后才退回随机 id 前缀。
+  const memberIds = target?.groupId ? target.members ?? session.groupMembers : []
+  const autoName = memberIds.length
+    ? memberIds.map((id) => titleById.get(id) ?? id).join(' · ')
+    : ''
+  const groupTitle = target?.groupId
+    ? session.sessionName || autoName || `群聊 ${target.groupId.slice(0, 6)}`
+    : ''
+
+  const commitRename = async () => {
+    const name = nameDraft.trim()
+    if (!name || !target?.groupId) {
+      setRenaming(false)
+      setNameError('')
+      return
+    }
+    try {
+      await api.renameSession(projectId, `group:${target.groupId}`, name)
+      session.setSessionName(name)
+      setRenaming(false)
+      setNameError('')
+    } catch (cause) {
+      setNameError(cause instanceof Error ? cause.message : '改名失败')
+    }
   }
 
   const sendWithGroup = async () => {
@@ -106,7 +161,8 @@ export default function ChatPage() {
       setGroupCreated(false)
       setPicked([])
       setMentionOpen(false)
-      // 记下正文与目标会话类型，新会话加载完成后由上面的 effect 补发（避免用旧 sessionType 发出去）
+      setMentionQuery('')
+      // 建群后清掉输入框里的 @ 筛选词残留（正文已存进 pending）
       pendingSend.current = { type: `group:${gid}`, text }
       return
     }
@@ -114,12 +170,12 @@ export default function ChatPage() {
   }
 
   const title = target?.groupId
-    ? `群聊 ${target.groupId.slice(0, 6)}`
+    ? groupTitle
     : target?.role
       ? target.role.title
       : '总指挥'
   const intro = target?.groupId
-    ? `${target.members?.length ?? '多'} 个角色 · 总指挥主持，各角色按人格回复`
+    ? `${memberIds.length || '多'} 个角色 · 总指挥主持，各角色按人格回复`
     : target?.role
       ? '点名对话 · 消息先经总指挥编排，回复由该角色按自身人格撰写'
       : '总指挥是唯一入口 · 所有消息先到这里编排，再决定谁回复、派什么任务'
@@ -145,7 +201,35 @@ export default function ChatPage() {
             {target ? (
               <>
                 <span>/</span>
-                <button className="on" onClick={backToCommander}>{title}</button>
+                {target.groupId && renaming ? (
+                  <input
+                    className="rename-input"
+                    value={nameDraft}
+                    autoFocus
+                    aria-label="群聊名字"
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void commitRename()
+                      if (e.key === 'Escape') { setRenaming(false); setNameError('') }
+                    }}
+                    onBlur={() => void commitRename()}
+                  />
+                ) : (
+                  <button
+                    className="on"
+                    title={target.groupId ? '点一下改群聊名字' : undefined}
+                    onClick={() => {
+                      if (target.groupId) {
+                        setNameDraft(session.sessionName || autoName)
+                        setRenaming(true)
+                      } else {
+                        backToCommander()
+                      }
+                    }}
+                  >
+                    {title}
+                  </button>
+                )}
               </>
             ) : null}
           </nav>
@@ -164,8 +248,9 @@ export default function ChatPage() {
         <span className="gate">◇</span>
         <span>{intro}</span>
         {target?.groupId ? (
-          <span className="orch-members mono">成员：{target.members?.join('、') ?? '见对话记录'}</span>
+          <span className="orch-members mono">成员：{memberIds.length ? memberIds.map((id) => titleById.get(id) ?? id).join('、') : '见对话记录'}</span>
         ) : null}
+        {nameError ? <span className="rename-error">{nameError}</span> : null}
       </div>
 
       <div className="chat-body">
@@ -183,7 +268,7 @@ export default function ChatPage() {
             <ErrorNote error={session.error} />
             <textarea
               value={session.draft}
-              onChange={(event) => session.setDraft(event.target.value)}
+              onChange={(event) => onDraftChange(event.target.value)}
               onKeyDown={session.onKeyDown}
               placeholder={session.running ? '上一轮还在跑…' : '说点什么（输入 @ 选角色开群聊 · Enter 发送）'}
               rows={3}
@@ -191,8 +276,8 @@ export default function ChatPage() {
             />
             {mentionOpen && roles.length ? (
               <div className="mention-pop" role="listbox" aria-label="选择群聊角色">
-                <div className="mention-title">@ 选角色（多选，回车建群）</div>
-                {roles.map((role) => (
+                <div className="mention-title">@ 选角色（多选，回车建群）{mentionQuery ? ` · 筛选「${mentionQuery}」` : ''}</div>
+                {filteredRoles.map((role) => (
                   <button
                     key={role.id}
                     role="option"

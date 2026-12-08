@@ -37,7 +37,11 @@ export function MessageStream({
         {!loading && !messages.length && !live.text && !live.tools.length ? blank : null}
 
         {messages.map((message) => (
-          <MessageRow key={message.id} message={message} />
+          <MessageRow
+            key={message.id}
+            message={message}
+            highlighted={message.kind === 'user' && preview === message.id}
+          />
         ))}
 
         {live.tools.length || live.text ? (
@@ -74,7 +78,7 @@ export function MessageStream({
               }}
             >
               <span className="ov-no mono">{index + 1}</span>
-              <span className="ov-text">{item.content.slice(0, 14)}</span>
+              <span className="ov-text" title={item.content}>{item.content}</span>
             </button>
           ))}
         </div>
@@ -103,13 +107,13 @@ export function MessageStream({
   )
 }
 
-function MessageRow({ message }: { message: ChatMessage }) {
+function MessageRow({ message, highlighted = false }: { message: ChatMessage; highlighted?: boolean }) {
   if (message.kind === 'system') {
     return <p className="msg-system">{message.content}</p>
   }
   if (message.kind === 'user') {
     return (
-      <div className="msg msg-user" id={`msg-${message.id}`}>
+      <div className={`msg msg-user${highlighted ? ' marked' : ''}`} id={`msg-${message.id}`}>
         <div className="msg-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div>
       </div>
     )

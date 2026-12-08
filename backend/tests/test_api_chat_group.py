@@ -9,7 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.domain.chat import group_session_type
 from app.main import create_app
+from app.storage.chat import ChatStore
 
 
 @pytest.fixture()
@@ -67,3 +69,30 @@ def test_group_messages_endpoint_is_isolated(client: TestClient, tmp_path: Path)
     pid = _register_with_framework(client, tmp_path)
     assert client.get(f"/api/projects/{pid}/messages", params={"session_type": "group:g1"}).status_code == 200
     assert client.get(f"/api/projects/{pid}/chat", params={"session_type": "group:g1"}).status_code == 200
+
+
+def test_rename_group_session(client: TestClient, tmp_path: Path) -> None:
+    pid = _register_with_framework(client, tmp_path)
+    session_type = group_session_type("g1")
+    ChatStore(tmp_path / "workspace" / "state.db").ensure_session(pid, session_type)
+    response = client.put(
+        f"/api/projects/{pid}/chat/name",
+        params={"session_type": session_type},
+        json={"name": "  开发 · 质检  "},
+    )
+    assert response.status_code == 200
+    assert response.json()["name"] == "开发 · 质检"
+
+    history = client.get(
+        f"/api/projects/{pid}/messages", params={"session_type": session_type}
+    ).json()
+    assert history["session_name"] == "开发 · 质检"
+
+
+def test_rename_rejects_commander(client: TestClient, tmp_path: Path) -> None:
+    pid = _register_with_framework(client, tmp_path)
+    response = client.put(
+        f"/api/projects/{pid}/chat/name",
+        json={"name": "随便"},
+    )
+    assert response.status_code == 400

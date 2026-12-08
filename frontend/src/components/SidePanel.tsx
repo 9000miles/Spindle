@@ -175,7 +175,9 @@ function ConversationsPanel({
         ) : null}
         {groupThreads.map((item) => {
           const gid = item.session_type.slice('group:'.length)
-          return convBlock(item, `群聊 ${gid.slice(0, 6)}`, gid, () => onEnterGroup(item.session_type), true)
+          const autoName = (item.members ?? []).map((id) => titleById.get(id) ?? id).join(' · ')
+          const label = item.name || autoName || `群聊 ${gid.slice(0, 6)}`
+          return convBlock(item, label, gid, () => onEnterGroup(item.session_type), true)
         })}
         {roleThreads.map((item) => {
           const roleId = item.session_type.slice('role:'.length)

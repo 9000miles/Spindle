@@ -13,6 +13,7 @@ from typing import Any
 from app.core.clock import now_iso
 from app.core.db import init_db
 from app.domain.chat import (
+    GROUP_SESSION_PREFIX,
     KIND_ASSISTANT,
     KIND_SYSTEM,
     KIND_USER,
@@ -50,8 +51,8 @@ class ChatStore:
         try:
             conn.execute(
                 """INSERT OR IGNORE INTO sessions
-                   (id, project_id, type, status, created_at, last_active_at)
-                   VALUES (?, ?, ?, 'idle', ?, ?)""",
+                   (id, project_id, type, status, name, created_at, last_active_at)
+                   VALUES (?, ?, ?, 'idle', NULL, ?, ?)""",
                 (session_id, project_id, session_type, stamp, stamp),
             )
             conn.commit()
@@ -73,6 +74,24 @@ class ChatStore:
         finally:
             conn.close()
         return _row_to_session(row) if row else None
+
+    def rename_session(self, project_id: str, session_type: str, name: str) -> Session:
+        """改会话显示名；只给群聊用，会话不存在视为编程错误。"""
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                "UPDATE sessions SET name = ? WHERE project_id = ? AND type = ?",
+                (name, project_id, session_type),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        if not cursor.rowcount:
+            raise ChatError("会话不存在，无法改名")
+        session = self.get_session(project_id, session_type)
+        if session is None:  # pragma: no cover - 刚更新过
+            raise ChatError("会话读取失败")
+        return session
 
     def add_message(
         self,
@@ -169,7 +188,8 @@ class ChatStore:
         conn = self._connect()
         try:
             rows = conn.execute(
-                """SELECT s.type AS session_type, m.kind AS last_kind,
+                """SELECT s.type AS session_type, s.name AS name,
+                          m.kind AS last_kind,
                           m.content AS last_content, m.created_at AS last_at,
                           s.last_active_at
                    FROM sessions s
@@ -181,9 +201,24 @@ class ChatStore:
                    ORDER BY s.last_active_at DESC""",
                 (project_id,),
             ).fetchall()
+            result = [dict(row) for row in rows]
+            # 群聊自动名由成员推得，这里把成员一并返回，前端无需再逐会话查历史。
+            for item in result:
+                if item["session_type"].startswith(GROUP_SESSION_PREFIX):
+                    first = conn.execute(
+                        """SELECT payload FROM messages WHERE session_id = (
+                               SELECT id FROM sessions WHERE project_id = ? AND type = ?
+                           ) AND kind = ? ORDER BY id LIMIT 1""",
+                        (project_id, item["session_type"], KIND_USER),
+                    ).fetchone()
+                    payload = parse_payload(first["payload"]) if first else {}
+                    members = payload.get("members")
+                    item["members"] = (
+                        [m for m in members if isinstance(m, str)] if isinstance(members, list) else []
+                    )
         finally:
             conn.close()
-        return [dict(row) for row in rows]
+        return result
 
 
 def _row_to_session(row: sqlite3.Row) -> Session:
@@ -194,6 +229,7 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         status=row["status"],
         created_at=row["created_at"],
         last_active_at=row["last_active_at"],
+        name=row["name"] if "name" in row.keys() else None,
     )
 
 

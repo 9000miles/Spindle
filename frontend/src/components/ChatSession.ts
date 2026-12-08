@@ -41,6 +41,9 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const [connected, setConnected] = useState(true)
   // load 完成时对应的会话类型；建群补发要靠它确认新会话已就绪，避免发到旧会话
   const [loadedType, setLoadedType] = useState<string | null>(null)
+  // 会话显示名与群成员：进入已有群聊时由后端带出，前端据此自动生成标题。
+  const [sessionName, setSessionName] = useState<string | null>(null)
+  const [groupMembers, setGroupMembers] = useState<string[]>([])
 
   const cursor = useRef(0)
   // 事件流是项目级的，靠 run_id 把别的会话（总指挥/各角色）的事件挡在外面
@@ -69,6 +72,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
         api.getRun(projectId, sessionType),
       ])
       setMessages(history.messages)
+      setSessionName(history.session_name ?? null)
+      setGroupMembers(history.members ?? [])
       history.messages.forEach((message) => {
         // 同步提示落在总指挥会话却带角色 run_id，收录会把角色正文事件也放进白名单
         if (message.run_id && message.payload?.kind !== 'orchestration_sync') {
@@ -219,6 +224,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
 
   return {
     messages, live, running, draft, setDraft, loading, ready, error, model, connected, loadedType,
+    sessionName, setSessionName, groupMembers,
     send, onKeyDown, bottom,
   }
 }

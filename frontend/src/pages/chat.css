@@ -28,6 +28,16 @@
 .target-crumb button.on { color: var(--text); }
 .target-crumb button:hover { color: var(--text); }
 .target-crumb span { color: var(--faint); }
+.rename-input {
+  font: inherit;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--ink2);
+  border: 1px solid var(--accent-deep);
+  padding: 2px 6px;
+  min-width: 160px;
+}
+.rename-error { color: var(--bad, #e05a5a); font-size: 11px; }
 .chat-meta { display: flex; align-items: center; gap: 14px; }
 .run-state { font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; color: var(--faint); }
 .run-state.running { color: var(--ok); }
