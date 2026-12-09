@@ -268,30 +268,32 @@
 .mark:focus-visible::before { background: var(--dim); transform: translateY(-50%) scaleX(0.9); }
 .mark.active::before { background: var(--accent); transform: translateY(-50%) scaleX(1); }
 
-/* 悬浮单条标记才出预览，贴在该标记高度上；不再整轨弹一个大浮层盖住对话。 */
+/* 悬浮时出「鼠标附近 10 条」的缩略列表，贴在轨道左侧，点任意一行跳过去。
+   它比轨道宽、伸进对话区，但只占约 10 行高，不遮整屏。 */
 .markrail-peek {
   position: absolute;
   right: calc(100% + 6px);
-  transform: translateY(-50%);
-  width: 260px;
-  padding: 7px 9px;
+  width: 236px;
+  padding: 4px;
   background: var(--ink2);
   border: 1px solid var(--line);
   box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
-  pointer-events: none;
+  pointer-events: auto;
   z-index: 6;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 1px;
 }
-.peek-no { font-size: 10px; color: var(--faint); }
-.peek-text {
+/* 每行一条：固定 20 字截断，强制一行，超出省略。 */
+.peek-row {
+  padding: 3px 7px;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--text);
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
+  color: var(--dim);
+  white-space: nowrap;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  cursor: pointer;
 }
+.peek-row.on { background: var(--ink4); color: var(--text); }
+.peek-row:hover { background: var(--ink4); color: var(--accent-hi); }

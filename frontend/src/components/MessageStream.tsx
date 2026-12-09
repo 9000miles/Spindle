@@ -20,9 +20,16 @@ interface Geometry {
   view: { top: number; size: number } | null
   /** 视口上部最近的一条，作为「我正在看哪」的当前标记。 */
   current: string | null
+  /** 轨道像素高度（= 对话视口高度），用来把预览窗收进可视范围。 */
+  height: number
 }
 
-const EMPTY_GEO: Geometry = { marks: [], view: null, current: null }
+const EMPTY_GEO: Geometry = { marks: [], view: null, current: null, height: 0 }
+
+/** 悬浮预览窗一次列出的条数：以鼠标所在那条为中心，上下各取一半。 */
+const PEEK_ROWS = 10
+/** 预览窗每行的固定字符数，超出截断加省略号，保证每行都是一行。 */
+const PEEK_CHARS = 20
 
 export function MessageStream({
   messages,
@@ -50,6 +57,8 @@ export function MessageStream({
   mineRef.current = mine
   const [geo, setGeo] = useState<Geometry>(EMPTY_GEO)
   const [peek, setPeek] = useState<string | null>(null)
+  /** 预览窗里鼠标指着的那行；点它跳过去。和「轨道上最近的那条」分开，避免互相打架。 */
+  const [hoverRow, setHoverRow] = useState<string | null>(null)
   const frame = useRef(0)
 
   /** 按 DOM 真实位置量出每条消息与视口在内容里的比例；轨道与视口框共用同一坐标系。 */
@@ -82,6 +91,7 @@ export function MessageStream({
       marks,
       view: size >= 0.999 ? null : { top: scrollTop / scrollHeight, size },
       current,
+      height: clientHeight,
     })
   }, [])
 
@@ -136,6 +146,15 @@ export function MessageStream({
       if (Math.abs(mark.ratio - ratio) < Math.abs(best.ratio - ratio)) best = mark
     }
     return best
+  }
+
+  // 预览窗列出鼠标附近的一段历史：以最近那条为中心，向上向下各补一半，到边界自动收齐。
+  const peekWindow = (mark: Mark | null): Mark[] => {
+    if (!mark) return []
+    const at = geo.marks.findIndex((item) => item.id === mark.id)
+    const half = Math.floor(PEEK_ROWS / 2)
+    const start = Math.min(Math.max(0, at - half), Math.max(0, geo.marks.length - PEEK_ROWS))
+    return geo.marks.slice(start, start + PEEK_ROWS)
   }
 
   // 键盘走轨道：几十个标记各占一个 tab 位没法用，整条轨道只占一个 tab 位，方向键逐条跳。
@@ -236,17 +255,37 @@ export function MessageStream({
               style={{ top: `${mark.ratio * 100}%` }}
             />
           ))}
-          {peekMark ? (
-            <div
-              className="markrail-peek"
-              role="tooltip"
-              style={{ top: `${clampPeek(peekMark.ratio) * 100}%` }}
-            >
-              <span className="peek-no mono">第 {geo.marks.indexOf(peekMark) + 1} 条</span>
-              <span className="peek-text">{peekMark.content}</span>
-            </div>
-          ) : null}
         </div>
+
+        {peekMark ? (
+          // 预览窗是「鼠标附近这 10 条」的缩略列表：点任意一行直接跳过去。
+          // 它是轨道的兄弟节点而不是子节点，鼠标移进窗内不会再触发轨道的最近标记计算。
+          <div
+            className="markrail-peek"
+            role="listbox"
+            aria-label="附近消息"
+            style={{ top: `${peekTop(peekMark.ratio, geo.height)}px` }}
+            onMouseLeave={() => setHoverRow(null)}
+          >
+            {peekWindow(peekMark).map((mark) => (
+              <div
+                key={mark.id}
+                role="option"
+                aria-selected={mark.id === peek}
+                className={mark.id === (hoverRow ?? peek) ? 'peek-row on' : 'peek-row'}
+                title={mark.content}
+                onMouseEnter={() => setHoverRow(mark.id)}
+                onClick={() => {
+                  jump(mark.id)
+                  setPeek(null)
+                  setHoverRow(null)
+                }}
+              >
+                {clip(mark.content)}
+              </div>
+            ))}
+          </div>
+        ) : null}
       </nav>
     </div>
   )
@@ -256,9 +295,17 @@ function clamp01(value: number) {
   return Math.min(1, Math.max(0, value))
 }
 
-/** 预览框高约 90px，贴顶/贴底时把位置往里收，避免超出轨道被视口切掉。 */
-function clampPeek(ratio: number) {
-  return Math.min(0.94, Math.max(0.06, ratio))
+/** 预览窗固定 10 行、约 250px 高；贴顶/贴底时收进轨道，避免被视口切掉。 */
+function peekTop(ratio: number, height: number) {
+  const half = 125
+  if (!height) return 0
+  return Math.round(Math.min(height - half - 4, Math.max(half + 4, ratio * height)) - half)
+}
+
+/** 一行一条：固定字符数截断，超出加省略号，换行符压成空格，保证真的是「一行」。 */
+function clip(text: string) {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > PEEK_CHARS ? `${flat.slice(0, PEEK_CHARS)}…` : flat
 }
 
 function MessageRow({

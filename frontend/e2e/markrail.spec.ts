@@ -94,31 +94,57 @@ test('视口框跟随滚动，当前标记随内容变化', async ({ page }) => 
   await expect.poll(topOf, { timeout: 5000 }).toBeGreaterThan(0.5)
 })
 
-test('悬浮单条标记只出该条预览，不遮挡对话', async ({ page }) => {
+test('悬浮出鼠标附近 10 条消息，点其中一条跳过去', async ({ page }) => {
   await open(page)
-  const marks = page.locator('.mark')
-  const count = await marks.count()
-  expect(count).toBeGreaterThan(2)
+  const count = await page.locator('.mark').count()
+  expect(count).toBeGreaterThan(12)
 
-  // 悬浮倒数第二条，预览必须是那一条的文本。
-  const index = count - 1
-  await hoverMark(page, count - 2)
+  // 悬停在中间某条：预览窗应是「以它为中心」的 10 行，不含编号。
+  const at = Math.floor(count / 2)
+  await hoverMark(page, at)
   const peek = page.locator('.markrail-peek')
   await expect(peek).toBeVisible({ timeout: 5000 })
-  await expect(peek.locator('.peek-no')).toHaveText(`第 ${index} 条`)
+  await expect(peek.locator('.peek-row')).toHaveCount(10)
 
-  const texts = await page.locator('.msg-user[id]').evaluateAll((els) => els.map((el) => el.textContent ?? ''))
-  const expected = texts[index - 1].trim().slice(0, 12)
-  await expect(peek.locator('.peek-text')).toContainText(expected)
+  const texts = await page.locator('.msg-user[id]').evaluateAll((els) =>
+    els.map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim()),
+  )
+  // 中心行就是鼠标下那条，上下各 5 条。
+  const rows = peek.locator('.peek-row')
+  await expect(rows.nth(5)).toHaveText(texts[at].slice(0, 20) + (texts[at].length > 20 ? '…' : ''))
 
-  // 预览是窄条贴在标记旁，不能像旧版那样盖住三成对话区。
+  // 每行只有一行、固定 20 字：不能换行成多行块。
+  const heights = await rows.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
+  expect(Math.max(...heights)).toBeLessThan(26)
+  const longRow = rows.filter({ hasText: '…' }).first()
+  if (await longRow.count()) {
+    expect((await longRow.textContent())!.length).toBeLessThanOrEqual(21)
+  }
+
+  // 点预览窗里靠上的一行，跳到那条消息去。
+  const target = Math.max(0, at - 3)
+  await rows.nth(2).click()
+  await expect.poll(async () => page.locator('.stream').evaluate((el) => el.scrollTop), { timeout: 5000 })
+    .toBeGreaterThan(0)
+  const box = await page.locator('.msg-user[id]').nth(target).boundingBox()
+  const streamBox = await page.locator('.stream').boundingBox()
+  expect(box!.y).toBeGreaterThanOrEqual(streamBox!.y - 1)
+  expect(box!.y).toBeLessThan(streamBox!.y + streamBox!.height)
+  await expect(peek).toBeHidden({ timeout: 5000 })
+})
+
+test('预览窗贴在轨道旁，不盖住大半对话区', async ({ page }) => {
+  await open(page)
+  await hoverMark(page, 5)
+  const peek = page.locator('.markrail-peek')
+  await expect(peek).toBeVisible({ timeout: 5000 })
   const peekBox = await peek.boundingBox()
   const streamBox = await page.locator('.stream').boundingBox()
-  expect(peekBox!.width).toBeLessThanOrEqual(280)
-  expect(peekBox!.height).toBeLessThan(140)
-  expect(peekBox!.x + peekBox!.width).toBeLessThanOrEqual(streamBox!.x + streamBox!.width + 1)
+  expect(peekBox!.width).toBeLessThanOrEqual(260)
+  // 10 行缩略列表，高度受控；旧版 320x504 的整轨浮层盖掉了三成对话区。
+  expect(peekBox!.height).toBeLessThan(260)
+  expect(peekBox!.x).toBeGreaterThan(streamBox!.x + streamBox!.width * 0.5)
 
-  // 鼠标离开轨道预览消失。
   await page.locator('.stream').hover()
   await expect(peek).toBeHidden({ timeout: 5000 })
 })
@@ -151,10 +177,13 @@ test('键盘：整条轨道一个 tab 位，方向键逐条跳', async ({ page }
 
   await page.keyboard.press('ArrowUp')
   await expect(page.locator('.markrail-peek')).toBeVisible({ timeout: 5000 })
-  await expect(page.locator('.markrail-peek .peek-no')).toHaveText(`第 ${at} 条`)
+  await expect(page.locator('.markrail-peek .peek-row.on')).toHaveCount(1)
+  const upRow = (await page.locator('.markrail-peek .peek-row.on').textContent()) ?? ''
+  expect(upRow.length).toBeGreaterThan(0)
 
   await page.keyboard.press('ArrowDown')
-  await expect(page.locator('.markrail-peek .peek-no')).toHaveText(`第 ${at + 1} 条`)
+  await expect(page.locator('.markrail-peek .peek-row.on')).toHaveCount(1)
+  await expect(page.locator('.markrail-peek .peek-row.on')).not.toHaveText(upRow)
 
   await page.keyboard.press('Escape')
   await expect(page.locator('.markrail-peek')).toBeHidden({ timeout: 5000 })
