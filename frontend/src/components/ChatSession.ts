@@ -53,6 +53,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const bottom = useRef<HTMLDivElement | null>(null)
   const membersRef = useRef(members)
   membersRef.current = members
+  // 当前请求的会话标识；快速切换时旧请求回来必须丢弃，否则消息和游标串到新会话
+  const loadKey = useRef('')
 
   const append = useCallback((message: ChatMessage) => {
     setMessages((current) =>
@@ -61,6 +63,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   }, [])
 
   const load = useCallback(async () => {
+    const key = `${projectId}|${sessionType}`
+    loadKey.current = key
     setLoading(true)
     setReady(false)
     // 切换会话时清掉上一会话的运行态，避免草稿/报错/标记轨串台
@@ -68,11 +72,13 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     setRunning(false)
     setError(null)
     setSessionId(null)
+    const stale = () => loadKey.current !== key
     try {
       const [history, run] = await Promise.all([
         api.getMessages(projectId, sessionType),
         api.getRun(projectId, sessionType),
       ])
+      if (stale()) return
       setMessages(history.messages)
       setSessionName(history.session_name ?? null)
       setGroupMembers(history.members ?? [])
@@ -80,8 +86,9 @@ export function useChatSession(projectId: string, sessionType: string, members: 
       cursor.current = history.cursor
       setRunning(Boolean(run.run))
     } catch (cause) {
-      setError(cause)
+      if (!stale()) setError(cause)
     } finally {
+      if (stale()) return
       setLoading(false)
       setReady(true)
       setLoadedType(sessionType)

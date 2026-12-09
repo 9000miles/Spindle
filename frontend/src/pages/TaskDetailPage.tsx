@@ -62,9 +62,16 @@ export default function TaskDetailPage() {
       return
     }
     let alive = true
-    api.getReview(projectId, taskId).then((result) => {
-      if (alive) setReview('detail' in result ? result.detail : null)
-    })
+    setActionError(null)
+    api.getReview(projectId, taskId)
+      .then((result) => {
+        if (!alive) return
+        if ('detail' in result) setReview(result.detail)
+        else setActionError(new Error(result.error ?? '检查结论载入失败'))
+      })
+      .catch((cause) => {
+        if (alive) setActionError(cause)
+      })
     return () => {
       alive = false
     }
@@ -78,9 +85,16 @@ export default function TaskDetailPage() {
       return
     }
     let alive = true
-    api.getSupervision(projectId, taskId).then((result) => {
-      if (alive) setSupervision('detail' in result ? result.detail : null)
-    })
+    setActionError(null)
+    api.getSupervision(projectId, taskId)
+      .then((result) => {
+        if (!alive) return
+        if ('detail' in result) setSupervision(result.detail)
+        else setActionError(new Error(result.error ?? '复盘结论载入失败'))
+      })
+      .catch((cause) => {
+        if (alive) setActionError(cause)
+      })
     return () => {
       alive = false
     }

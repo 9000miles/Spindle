@@ -214,14 +214,24 @@ def _validate_session(project_dir: Path, session_type: str) -> str:
     return session_type
 
 
-def _validate_members(project_dir: Path, session_type: str, members: list[str] | None) -> list[str]:
-    """群聊首次发送必须带合法成员；后续轮次沿用首条消息里存的成员。"""
+def _validate_members(
+    project_dir: Path,
+    session_type: str,
+    members: list[str] | None,
+    store: ChatStore,
+    session_id: str | None,
+) -> list[str]:
+    """群聊首次发送必须带合法成员；后续轮次回退读首条消息里存的成员。"""
     if not session_type.startswith(GROUP_SESSION_PREFIX):
         return []
     from app.bootstrap.schema import load_framework
 
     framework = load_framework(project_dir)
     valid = [rid for rid in dict.fromkeys(members or []) if framework.role(rid) is not None]
+    if not valid and session_id:
+        # 已有群聊追发不带 members；从首条消息取回成员，避免每轮都要求前端重传。
+        stored = store.group_members(session_id)
+        valid = [rid for rid in dict.fromkeys(stored) if framework.role(rid) is not None]
     if not valid:
         raise ChatError("群聊至少需要一个有效角色")
     return valid
@@ -234,11 +244,19 @@ def send_message(
     session_type: str = SESSION_COMMANDER,
     projects: ProjectService = Depends(get_projects),
     service: ChatService = Depends(_service),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
     """发一条消息给总指挥或某个角色；同一会话上一轮没跑完时明确拒绝。"""
     project_dir = projects.resolve_dir(project_id)
     session_type = _validate_session(project_dir, session_type)
-    members = _validate_members(project_dir, session_type, body.members)
+    session = service.session()
+    members = _validate_members(
+        project_dir,
+        session_type,
+        body.members,
+        ChatStore(settings.state_db),
+        session.id if session else None,
+    )
     content = normalize_content(body.content)
     run_id = new_run_id()
     try:
