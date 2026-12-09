@@ -26,18 +26,22 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from app.bootstrap.schema import Framework, FrameworkError, load_framework
+from app.bootstrap.schema import MEMORY_FILE, Framework, FrameworkError, load_framework
 from app.domain.task import (
     DISPATCH_NOW,
     DISPATCH_PIGGYBACK,
     DISPATCH_REMEMBER,
+    ACCEPTED,
     ASSIGNED,
+    AWAITING_HUMAN,
     BLOCKED,
     CANCELLED,
     RETRY_DELAY_SECONDS,
+    REVIEWING,
     REWORK,
     RUNNING,
     SUBMITTED,
+    TASK_KIND_MEMORY_UPDATE,
     TERMINAL,
     Task,
     TaskError,
@@ -361,7 +365,12 @@ class TaskDispatcher(RetryMixin):
                 )
             self._publish(self._project_id, "task.started", run_id, {"task_id": task.id})
 
-            write_paths = _write_paths(role.definition)
+            # 记忆更新只写目标角色自己的 MEMORY.md，与 runtime/memory_update.py:49 保持一致；
+            # 不能用角色的 write boundaries（那是任务产物的写边界，会放行别的路径）。
+            if task.kind == TASK_KIND_MEMORY_UPDATE:
+                write_paths = [f".spindle/roles/{task.assignee_role_id}/{MEMORY_FILE}"]
+            else:
+                write_paths = _write_paths(role.definition)
             if write_paths:
                 acquired = self._locks.acquire(
                     project_id=self._project_id,
@@ -446,7 +455,35 @@ class TaskDispatcher(RetryMixin):
                     self._project_id, "lesson.proposed", run_id,
                     {"task_id": task.id, "candidate_id": candidate.id, "content": content},
                 )
-            if self._on_submitted is not None:
+            if task.kind == TASK_KIND_MEMORY_UPDATE:
+                # 审核已由人对经验候选做完，记忆更新跳过检查/人确认；状态机不允许
+                # submitted 直接到 accepted，故走合法的两跳（不触发任何验收回调）。
+                self._tasks.transition(
+                    project_id=self._project_id,
+                    task_id=task.id,
+                    target=REVIEWING,
+                    actor_type="system",
+                    reason="记忆更新免检",
+                )
+                self._tasks.transition(
+                    project_id=self._project_id,
+                    task_id=task.id,
+                    target=AWAITING_HUMAN,
+                    actor_type="system",
+                    reason="记忆更新免检",
+                )
+                self._tasks.transition(
+                    project_id=self._project_id,
+                    task_id=task.id,
+                    target=ACCEPTED,
+                    actor_type="system",
+                    reason="记忆更新已写入",
+                )
+                self._publish(
+                    self._project_id, "task.accepted", run_id,
+                    {"task_id": task.id, "decided_by": "system"},
+                )
+            elif self._on_submitted is not None:
                 submitted = self._tasks.get(self._project_id, task.id) or task
                 try:
                     self._on_submitted(submitted)
@@ -529,6 +566,9 @@ class TaskDispatcher(RetryMixin):
             self._project_id, "task.blocked", run_id,
             {"task_id": task.id, "reason": reason},
         )
+        # 记忆更新是一次性写入，失败由经验审核重试（候选保持 proposed），不进调度层的重试链。
+        if moved.kind == TASK_KIND_MEMORY_UPDATE:
+            return
         self._retry_or_escalate(moved.id, reason)
 
     def _finish(self, task_id: str) -> None:

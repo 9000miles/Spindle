@@ -1,7 +1,8 @@
 /** 详情抽屉：任务与角色共用外壳。任务显示派单原文，角色显示定义与记忆。 */
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
+import { useParams } from 'react-router-dom'
 import { useAsync } from './useAsync'
-import { api, type RoleDetail, type RoleNode, type Task } from '../api'
+import { api, type Organization, type RoleDetail, type RoleNode, type Task } from '../api'
 import { Button, ErrorNote, StatusDot } from './ui'
 import './drawer.css'
 
@@ -14,6 +15,13 @@ export function TaskDrawer({
   onClose: () => void
   onEnterRole: (roleId: string) => void
 }) {
+  // 抽屉由对话页打开，从路由参数取项目 id 拉组织，避免改调用方签名。
+  const { projectId = '' } = useParams()
+  const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
+  const titleById = useMemo(
+    () => new Map((org.data?.roles ?? []).map((role) => [role.id, role.title])),
+    [org.data],
+  )
   return (
     <DrawerShell title="任务详情" onClose={onClose}>
       <h2 className="drawer-title">{task.title}</h2>
@@ -23,7 +31,9 @@ export function TaskDrawer({
       </div>
       <dl className="drawer-facts">
         <dt>执行角色</dt>
-        <dd>{task.assignee_role_id ?? '未指派'}</dd>
+        <dd title={task.assignee_role_id ?? undefined}>
+          {task.assignee_role_id ? titleById.get(task.assignee_role_id) ?? task.assignee_role_id : '未指派'}
+        </dd>
         <dt>执行时机</dt>
         <dd>{DISPATCH_TEXT[task.dispatch_mode] ?? task.dispatch_mode}</dd>
         <dt>验收标准</dt>

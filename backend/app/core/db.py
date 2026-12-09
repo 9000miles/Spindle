@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     acceptance_criteria TEXT NOT NULL DEFAULT '',
     dispatch_text       TEXT NOT NULL DEFAULT '',
     dispatch_mode       TEXT NOT NULL DEFAULT 'now',
+    kind                TEXT NOT NULL DEFAULT 'normal',
     parent_task_id      TEXT,
     artifact_paths      TEXT NOT NULL DEFAULT '[]',
     summary             TEXT NOT NULL DEFAULT '',
@@ -180,6 +181,11 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     if "dispatch_text" not in columns:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN dispatch_text TEXT NOT NULL DEFAULT ''"
+        )
+    # 老库的任务都是普通任务；记忆更新任务新增后按 normal 补齐，不改既有语义。
+    if "kind" not in columns:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal'"
         )
     # 派单人：取消任务要通知到派它的人，老库统一按总指挥补，避免空值分不清谁派的。
     if "dispatched_by" not in columns:

@@ -163,6 +163,19 @@ def parse_override(value: Any, upper_provider: str) -> tuple[str, str | None] | 
     raise ModelNotConfigured(f"model 字段只能是 inherit、模型 id 或 {{provider, model}}，收到 {value!r}")
 
 
+def _apply_override(
+    provider: str, model: str, override: tuple[str, str | None], layer: str
+) -> tuple[str, str]:
+    """应用一层覆盖：换 provider 却没给模型时明确报错，不沿用旧厂商的模型 id。"""
+    new_provider, model_id = override
+    if new_provider != provider and model_id is None:
+        raise ModelNotConfigured(
+            f"{layer} 把 provider 换为 {new_provider}，但未指定该 provider 下的模型 id；"
+            "请同时配置 provider 与 model"
+        )
+    return new_provider, model_id or model
+
+
 def resolve(
     home: Path,
     project_model: Any = None,
@@ -175,14 +188,12 @@ def resolve(
 
     project_override = parse_override(project_model, provider)
     if project_override is not None:
-        provider, project_model_id = project_override
-        model = project_model_id or model
+        provider, model = _apply_override(provider, model, project_override, "project")
         source = "project"
 
     role_override = parse_override(role_model, provider)
     if role_override is not None:
-        provider, role_model_id = role_override
-        model = role_model_id or model
+        provider, model = _apply_override(provider, model, role_override, "role")
         source = "role"
 
     config = _provider_config(raw, provider)

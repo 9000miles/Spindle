@@ -15,6 +15,7 @@ ROWS = [
     ("done", "派活时机验收已验收任务", "accepted", "now"),
     ("cancel", "派活时机验收已取消任务", "cancelled", "now"),
     ("escal", "派活时机验收已上报任务", "escalated", "now"),
+    ("rework", "派活时机验收返工任务", "rework", "now"),
 ]
 
 

@@ -18,15 +18,17 @@ const STATE_FILTERS: { value: string; label: string }[] = [
   { value: 'assigned', label: '已指派' },
   { value: 'running', label: '进行中' },
   { value: 'submitted', label: '已提交' },
+  { value: 'escalated', label: '已上报' },
+  { value: 'rework', label: '返工' },
   { value: 'blocked', label: '受阻' },
   { value: 'awaiting_human', label: '待人确认' },
 ]
 
 const GROUPS: { label: string; states: TaskState[] }[] = [
-  // blocked 仍需人介入才往前走，归"进行中"更贴合，不能算"已结束"。
-  { label: '进行中', states: ['running', 'submitted', 'reviewing', 'supervising', 'awaiting_human', 'blocked'] },
+  // blocked/escalated/rework 都还没结束，归"进行中"才能被人看见并继续处理。
+  { label: '进行中', states: ['running', 'submitted', 'reviewing', 'supervising', 'awaiting_human', 'blocked', 'escalated', 'rework'] },
   { label: '待启动', states: ['created', 'assigned'] },
-  { label: '已结束', states: ['accepted', 'cancelled', 'rework'] },
+  { label: '已结束', states: ['accepted', 'cancelled'] },
 ]
 
 export default function SidePanel({
@@ -203,6 +205,12 @@ function TasksPanel({
   onOpenTask: (task: Task) => void
 }) {
   const tasks = useAsync(() => api.listTasks(projectId), [projectId])
+  // 角色 id 是随机串，用组织名替换后再显示。
+  const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
+  const titleById = useMemo(
+    () => new Map((org.data?.roles ?? []).map((role) => [role.id, role.title])),
+    [org.data],
+  )
   const [query, setQuery] = useState('')
   const [state, setState] = useState('')
 
@@ -262,8 +270,8 @@ function TasksPanel({
                     <span>{task.title}</span>
                     <StatusDot status={task.state} />
                   </span>
-                  <span className="task-meta mono">
-                    {task.assignee_role_id ?? '未指派'}
+                  <span className="task-meta mono" title={task.assignee_role_id ?? undefined}>
+                    {task.assignee_role_id ? titleById.get(task.assignee_role_id) ?? task.assignee_role_id : '未指派'}
                   </span>
                 </button>
               ))}

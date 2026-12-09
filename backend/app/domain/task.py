@@ -65,6 +65,11 @@ DISPATCH_MODES = frozenset(
     {DISPATCH_NOW, DISPATCH_PIGGYBACK, DISPATCH_QUEUED, DISPATCH_REMEMBER}
 )
 
+# 任务种类：普通任务走完整验收；记忆更新是一次性写入，审核已由人对经验候选做完。
+TASK_KIND_NORMAL = "normal"
+TASK_KIND_MEMORY_UPDATE = "memory_update"
+TASK_KINDS = frozenset({TASK_KIND_NORMAL, TASK_KIND_MEMORY_UPDATE})
+
 TITLE_LIMIT = 200
 CRITERIA_LIMIT = 8000
 
@@ -99,6 +104,8 @@ class Task:
     updated_at: str = ""
     # 前置依赖任务 id；纯领域模型只存值，建边校验与环检测由仓储层负责
     depends_on: tuple[str, ...] = ()
+    # 任务种类放末尾，避免破坏现有按位置构造 Task 的调用
+    kind: str = TASK_KIND_NORMAL
 
 
 def new_task_id() -> str:
@@ -125,6 +132,16 @@ def normalize_dispatch_mode(mode: str | None) -> str:
     if value not in DISPATCH_MODES:
         raise TaskError(f"未知的执行时机：{value}")
     return value
+
+
+def normalize_kind(value: str | None) -> str:
+    """任务种类缺省普通，非法值报错而不是静默降级成普通任务走错验收路径。"""
+    if value is None or str(value).strip() == "":
+        return TASK_KIND_NORMAL
+    kind = str(value).strip()
+    if kind not in TASK_KINDS:
+        raise TaskError(f"未知的任务种类：{kind}")
+    return kind
 
 
 def should_retry(attempt: int) -> bool:
@@ -186,6 +203,9 @@ __all__ = [
     "RUNNING",
     "SUBMITTED",
     "SUPERVISING",
+    "TASK_KIND_MEMORY_UPDATE",
+    "TASK_KIND_NORMAL",
+    "TASK_KINDS",
     "TERMINAL",
     "TRANSITIONS",
     "IllegalTransition",
@@ -196,6 +216,7 @@ __all__ = [
     "new_task_id",
     "normalize_dispatch_mode",
     "normalize_criteria",
+    "normalize_kind",
     "normalize_title",
     "should_retry",
 ]

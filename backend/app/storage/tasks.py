@@ -19,9 +19,11 @@ from app.domain.task import (
     TERMINAL,
     Task,
     TaskError,
+    TASK_KIND_NORMAL,
     check_transition,
     normalize_criteria,
     normalize_dispatch_mode,
+    normalize_kind,
     normalize_title,
 )
 
@@ -43,6 +45,7 @@ class TaskStore:
         dispatch_mode: str | None = None,
         dispatch_text: str = "",
         dispatched_by: str = "commander",
+        kind: str = TASK_KIND_NORMAL,
     ) -> Task:
         """建任务；初始状态是 created，指派是单独的迁移。
 
@@ -51,6 +54,7 @@ class TaskStore:
         clean_title = normalize_title(title)
         clean_criteria = normalize_criteria(acceptance_criteria)
         mode = normalize_dispatch_mode(dispatch_mode)
+        clean_kind = normalize_kind(kind)
         stamp = now_iso()
         new_id = task_id or _new_id()
         conn = init_db(self._db_path)
@@ -58,9 +62,9 @@ class TaskStore:
             conn.execute(
                 """INSERT INTO tasks
                    (id, project_id, title, state, assignee_role_id, reviewer_role_id,
-                    acceptance_criteria, dispatch_text, dispatch_mode, parent_task_id,
+                    acceptance_criteria, dispatch_text, dispatch_mode, kind, parent_task_id,
                     artifact_paths, summary, attempt, dispatched_by, created_at, updated_at)
-                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, ?, '[]', '', 1, ?, ?, ?)""",
+                   VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, ?, ?, '[]', '', 1, ?, ?, ?)""",
                 (
                     new_id,
                     project_id,
@@ -70,6 +74,7 @@ class TaskStore:
                     clean_criteria,
                     dispatch_text,
                     mode,
+                    clean_kind,
                     parent_task_id,
                     dispatched_by or "commander",
                     stamp,
@@ -95,6 +100,7 @@ class TaskStore:
                             "reviewer_role_id": reviewer_role_id,
                             "dispatch_mode": mode,
                             "dispatch_text": dispatch_text,
+                            "kind": clean_kind,
                             "parent_task_id": parent_task_id,
                             "created_at": stamp,
                         },
@@ -432,6 +438,7 @@ def _row_to_task(row: sqlite3.Row, conn: sqlite3.Connection) -> Task:
         summary=row["summary"],
         attempt=int(row["attempt"]),
         dispatched_by=row["dispatched_by"] if "dispatched_by" in row.keys() else "commander",
+        kind=normalize_kind(row["kind"] if "kind" in row.keys() else None),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         depends_on=deps,

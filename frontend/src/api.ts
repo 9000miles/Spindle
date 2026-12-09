@@ -109,7 +109,8 @@ export type TaskState =
   | 'created' | 'assigned' | 'running' | 'submitted' | 'reviewing'
   | 'supervising' | 'rework' | 'awaiting_human' | 'accepted'
   | 'escalated' | 'blocked' | 'cancelled'
-export type DispatchMode = 'now' | 'piggyback' | 'queued'
+// 与后端 DISPATCH_MODES 对齐：四档执行时机，别漏掉"记着"。
+export type DispatchMode = 'now' | 'piggyback' | 'queued' | 'remember'
 
 /** 经验候选与审核决定：运行提交候选，人审后定去向。 */
 export interface LessonCandidate {
@@ -278,7 +279,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   })
   const text = await response.text()
-  const body = text ? JSON.parse(text) : null
+  let body: any = null
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      // 后端 500 可能吐 HTML，裸抛 SyntaxError 会让上层看不出是请求失败。
+      throw new ApiError(
+        `请求失败（${response.status}），响应不是 JSON：${text.slice(0, 120)}`,
+        response.status,
+      )
+    }
+  }
   if (!response.ok) {
     throw new ApiError(
       body?.detail ?? `请求失败（${response.status}）`,

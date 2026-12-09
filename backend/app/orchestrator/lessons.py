@@ -1,13 +1,14 @@
 """经验审核编排：总指挥逐条审核候选，按决定写记忆/教训/丢弃。
 
-只依赖领域层、存储层与运行时，不碰 Web 框架，也不碰数据库状态表。
-三个去向都走确定性代码：模型碰不到数据库和框架文件。
+只依赖领域层与存储层，不碰 Web 框架、数据库状态表与运行时。
+记忆更新通过注入的端口交给调度层执行，三个去向都走确定性代码：
+模型碰不到数据库和框架文件。
 """
 
 from __future__ import annotations
 
-import secrets
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,6 @@ from app.domain.lesson import (
     LessonDecision,
     LessonError,
 )
-from app.models import config as model_config
-from app.runtime import memory_update
 from app.storage.events import EventStore
 from app.storage.lessons import LessonStore
 
@@ -45,6 +44,7 @@ class LessonService:
         home: Path,
         project_id: str,
         project_dir: Path,
+        memory_update_port: Callable[..., str],
         publish=None,
     ) -> None:
         self._lessons = lessons
@@ -53,6 +53,7 @@ class LessonService:
         self._project_id = project_id
         self._project_dir = project_dir
         self._publish = publish
+        self._memory_update_port = memory_update_port
         self._guard = threading.Lock()
 
     def list(self, *, status: str | None = None, task_id: str | None = None) -> list[dict[str, Any]]:
@@ -138,19 +139,12 @@ class LessonService:
         path.write_text(existing.rstrip() + entry, encoding="utf-8")
 
     def _run_memory_update(self, candidate: dict[str, Any], reason: str) -> str:
-        """起一次记忆更新 run；写边界由运行时锁死在目标角色的 MEMORY.md。"""
-        resolved = model_config.resolve(
-            self._home,
-            project_model=model_config.read_project_model_field(self._project_dir),
-        )
-        memory_update.run_memory_update(
-            resolved,
-            project_dir=self._project_dir,
+        """交给调度层起一次记忆更新任务，写边界由调度层锁在目标角色 MEMORY.md。"""
+        return self._memory_update_port(
             role_id=candidate["role_id"],
             content=candidate["content"],
             reason=reason,
         )
-        return f"memory_{secrets.token_hex(6)}"
 
     def _emit(self, type_: str, candidate: dict[str, Any], payload: dict[str, Any]) -> None:
         self._events.append(

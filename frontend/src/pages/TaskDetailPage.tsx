@@ -1,9 +1,9 @@
 /** 任务详情：看验收标准、执行记录与产出；排队任务可放行，待确认任务可确认/驳回。 */
 import { Link, useOutletContext, useParams } from 'react-router-dom'
-import { api, type Project, type ReviewDetail, type SupervisionDetail, type SupervisionDraft } from '../api'
+import { api, type Organization, type Project, type ReviewDetail, type SupervisionDetail, type SupervisionDraft } from '../api'
 import { useAsync } from '../components/useAsync'
 import { Button, Crumb, ErrorNote, Panel, StatusDot } from '../components/ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import './tasks.css'
 
 const MODE_TEXT: Record<string, string> = {
@@ -42,6 +42,14 @@ export default function TaskDetailPage() {
   )
   const task = data && 'task' in data ? data.task : null
   const awaiting = task?.state === 'awaiting_human'
+  // 角色 id 是随机串，用组织名替换后再显示，原始 id 放 title 供核对。
+  const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
+  const titleById = useMemo(
+    () => new Map((org.data?.roles ?? []).map((role) => [role.id, role.title])),
+    [org.data],
+  )
+  const roleLabel = (id: string | null) =>
+    id ? titleById.get(id) ?? id : '—'
 
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>(null)
@@ -262,11 +270,13 @@ export default function TaskDetailPage() {
             <div className="task-facts">
               <div><span className="label">当前状态</span><StatusDot status={task.state} /></div>
               <div><span className="label">执行时机</span><span>{MODE_TEXT[task.dispatch_mode] ?? task.dispatch_mode}</span></div>
-              <div><span className="label">执行角色</span><span className="mono">{task.assignee_role_id ?? '—'}</span></div>
-              <div><span className="label">审查角色</span><span className="mono">{task.reviewer_role_id ?? '—'}</span></div>
+              <div><span className="label">执行角色</span><span className="mono" title={task.assignee_role_id ?? undefined}>{roleLabel(task.assignee_role_id)}</span></div>
+              <div><span className="label">审查角色</span><span className="mono" title={task.reviewer_role_id ?? undefined}>{roleLabel(task.reviewer_role_id)}</span></div>
               <div>
                 <span className="label">派单人</span>
-                <span className="mono">{task.dispatched_by === 'commander' ? '总指挥' : task.dispatched_by}</span>
+                <span className="mono" title={task.dispatched_by === 'commander' ? undefined : task.dispatched_by}>
+                  {task.dispatched_by === 'commander' ? '总指挥' : roleLabel(task.dispatched_by)}
+                </span>
               </div>
               <div>
                 <span className="label">尝试次数</span>
@@ -303,7 +313,7 @@ export default function TaskDetailPage() {
                     <span className={review.review?.passed ? 'verdict-pass' : 'verdict-fail'}>
                       {review.review?.passed ? '通过' : '未通过'}
                     </span>
-                    <span className="label mono">{review.review?.reviewer_role_id ?? '—'}</span>
+                    <span className="label mono" title={review.review?.reviewer_role_id ?? undefined}>{roleLabel(review.review?.reviewer_role_id ?? null)}</span>
                   </div>
                   <div>
                     <span className="label">检查意见</span>

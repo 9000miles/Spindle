@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -87,6 +88,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def chat_error_handler(_: Request, exc: ChatError) -> JSONResponse:
         """对话相关的用户可见错误：空消息、上一轮没跑完等。"""
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(Exception)
+    async def unhandled_error_handler(_: Request, exc: Exception) -> JSONResponse:
+        """兜底：未预期的异常也要回 JSON，前端才拿得到结构化错误而非 HTML 500 页。
+
+        原始栈只进日志、不进响应体，避免把内部路径泄露给调用方。
+        """
+        logging.exception("未处理的请求异常", exc_info=exc)
+        return JSONResponse(
+            {"detail": f"服务内部错误：{type(exc).__name__}", "code": "internal_error"},
+            status_code=500,
+        )
 
     @app.get("/api/health")
     def health() -> dict:
