@@ -45,6 +45,7 @@ def _dispatcher(
     *,
     retry_delay: float = t.RETRY_DELAY_SECONDS,
     on_escalated: Any | None = None,
+    on_submitted: Any | None = None,
 ) -> TaskDispatcher:
     published: list[Any] = events if events is not None else []
     return TaskDispatcher(
@@ -57,6 +58,7 @@ def _dispatcher(
         publish=lambda pid, kind, run_id, payload: published.append((kind, payload)),
         retry_delay=retry_delay,
         on_escalated=on_escalated,
+        on_submitted=on_submitted,
     )
 
 
@@ -79,12 +81,14 @@ class _Submitted:
     submitted = True
     summary = "写完了"
     artifact_paths = ["docs/README.md"]
+    lesson_candidates: list[str] = []
 
 
 class _NotSubmitted:
     submitted = False
     summary = ""
     artifact_paths: list[str] = []
+    lesson_candidates: list[str] = []
 
 
 def test_deferred_task_does_not_start(tmp_path: Path) -> None:
@@ -343,6 +347,46 @@ def test_cancelled_task_discards_late_result(tmp_path: Path, monkeypatch: pytest
     assert moved.state == t.CANCELLED
 
 
+def test_cancel_running_task_keeps_role_slot_until_thread_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消正在跑的任务不能立刻放角色槽：线程还在跑，新任务不该抢跑。"""
+    import time
+
+    import app.scheduler.dispatcher as dispatcher_module
+
+    gate = __import__("threading").Event()
+    started: list[str] = []
+
+    project_dir = _project(tmp_path)
+    first = _assigned(tmp_path)
+
+    def run(_model: Any, *, task: Any, **_k: Any) -> Any:
+        started.append(task.id)
+        if task.id == first.id:
+            gate.wait(5)  # 被取消的线程仍卡在模型调用里
+        return _Submitted()
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", run)
+
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    dispatcher.dispatch(first)
+    deadline = time.time() + 5
+    while time.time() < deadline and not started:  # 等旧线程真进到模型调用
+        time.sleep(0.02)
+    dispatcher.cancel(first.id, reason="不要了")
+    third = _assigned(tmp_path, mode=t.DISPATCH_NOW)
+    dispatcher.dispatch(third)  # 角色槽若被错误释放，这条会立刻抢跑
+    time.sleep(0.1)
+    assert started == [first.id]  # 旧线程没结束，第三条必须排队
+    gate.set()
+    deadline = time.time() + 5
+    while time.time() < deadline and third.id not in started:
+        time.sleep(0.02)
+    assert third.id in started  # 旧线程真结束后，队列里的第三条自动接上
+
+
 def test_recover_restarts_residual_running_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """进程重启后库里残留的 running 任务要接着跑完，而不是永远卡住。"""
     import time
@@ -365,6 +409,55 @@ def test_recover_restarts_residual_running_task(tmp_path: Path, monkeypatch: pyt
     while time.time() < deadline:
         moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
         if moved is not None and moved.state == t.SUBMITTED and not dispatcher.current_runs():
+            break
+        time.sleep(0.02)
+    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+    assert moved is not None
+    assert moved.state == t.SUBMITTED
+
+
+def test_submitted_review_failure_moves_task_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验收回调抛错时任务不能永久停在 submitted，要进 blocked 走失败自愈。"""
+    import app.scheduler.dispatcher as dispatcher_module
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
+
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(
+        tmp_path,
+        project_dir,
+        retry_delay=0.01,
+        on_submitted=lambda task: (_ for _ in ()).throw(RuntimeError("检查角色没配模型")),
+    )
+    task = _assigned(tmp_path)
+    dispatcher.dispatch(task)
+    moved = _wait_state(tmp_path, task.id, (t.BLOCKED, t.SUPERVISING))
+    assert moved.state in (t.BLOCKED, t.SUPERVISING)
+
+
+def test_recover_restarts_assigned_waiting_barrier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """进程重启后 assigned 且依赖已齐的任务要重新起跑，不能永远卡住。"""
+    import time
+
+    import app.scheduler.dispatcher as dispatcher_module
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
+
+    project_dir = _project(tmp_path)
+    task = _assigned(tmp_path)  # 无依赖，deps_ready 为真
+    dispatcher = _dispatcher(tmp_path, project_dir)
+    dispatcher.recover()
+
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
+        if moved is not None and moved.state == t.SUBMITTED:
             break
         time.sleep(0.02)
     moved = TaskStore(tmp_path / "state.db").get("p1", task.id)

@@ -32,8 +32,10 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     CREATED: frozenset({ASSIGNED, CANCELLED}),
     ASSIGNED: frozenset({RUNNING, BLOCKED, CANCELLED}),
     RUNNING: frozenset({SUBMITTED, BLOCKED, CANCELLED}),
-    SUBMITTED: frozenset({REVIEWING, CANCELLED}),
-    REVIEWING: frozenset({SUPERVISING, AWAITING_HUMAN, CANCELLED}),
+    # 验收回调（检查角色没配模型等）失败时转 blocked 走失败自愈，不能永远卡在 submitted
+    SUBMITTED: frozenset({REVIEWING, BLOCKED, CANCELLED}),
+    # 验收基础设施失败（模型没配、检查角色被删）走 blocked 自愈，不伪装成检查结论
+    REVIEWING: frozenset({SUPERVISING, AWAITING_HUMAN, BLOCKED, CANCELLED}),
     SUPERVISING: frozenset({REWORK, ASSIGNED, ESCALATED, CANCELLED}),
     AWAITING_HUMAN: frozenset({ACCEPTED, SUPERVISING, CANCELLED}),
     REWORK: frozenset({RUNNING, CANCELLED}),

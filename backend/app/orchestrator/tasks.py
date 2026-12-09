@@ -67,6 +67,11 @@ class TaskPort:
                 )
             reviewer_role_id = reviewer_role_id or dispatcher
 
+        # 检查角色必填：没有检查角色的任务提交后验收跑不起来，会永久卡在 submitted。
+        # 总指挥派活时也必须明确指定，不能靠默认猜一个。
+        if reviewer_role_id is None:
+            raise TaskPortError("必须指定 reviewer_role_id（检查角色），先 list_roles 确认可用角色")
+
         # 检查角色必须真实存在且不同于执行角色：自己查自己等于没有验收
         if reviewer_role_id is not None:
             if reviewer_role_id not in roles:

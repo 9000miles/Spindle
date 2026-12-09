@@ -85,5 +85,14 @@ def test_renew_extends_lock(tmp_path: Path) -> None:
         locks.acquire(project_id="p1", paths=["docs/a.md"], run_id="r2")
 
 
+def test_same_path_in_different_projects_is_independent(tmp_path: Path) -> None:
+    """不同项目里的同名路径互不干扰：锁的作用域是项目内路径。"""
+    locks = _locks(tmp_path)
+    locks.acquire(project_id="p1", paths=["docs/a.md"], run_id="r1")
+    locks.acquire(project_id="p2", paths=["docs/a.md"], run_id="r2")
+    assert [item["run_id"] for item in locks.held("p1")] == ["r1"]
+    assert [item["run_id"] for item in locks.held("p2")] == ["r2"]
+
+
 def test_empty_paths_acquire_nothing(tmp_path: Path) -> None:
     assert _locks(tmp_path).acquire(project_id="p1", paths=[], run_id="r1") == []

@@ -107,7 +107,7 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
             title: 任务标题
             acceptance_criteria: 验收标准，指派后冻结
             assignee_role_id: 执行角色 id，先建角色再派活
-            reviewer_role_id: 检查角色 id，必须区别于执行角色；先 list_roles 确认存在
+            reviewer_role_id: 检查角色 id，必填（没有它任务提交后验收跑不起来）；必须区别于执行角色，先 list_roles 确认存在
             dispatch_mode: 同角色一次只跑一条——急着要就 now（排队首），手头有活顺手做就 piggyback（也排队首），常规就 queued（排队尾），以后再说就 remember（不自动开工）
             dispatch_text: 你派活时给人看的完整说明，人会在任务详情里读到；不要写工具调用格式
         """
@@ -120,12 +120,15 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
         role = str(assignee_role_id or "").strip() or None
         if role is None:
             return {"error": "必须指定 assignee_role_id，用 list_roles 查看可用角色"}
+        reviewer = str(reviewer_role_id or "").strip() or None
+        if reviewer is None:
+            return {"error": "必须指定 reviewer_role_id（检查角色），用 list_roles 查看可用角色"}
         try:
             task = tasks.create(
                 title=clean_title,
                 acceptance_criteria=clean_criteria,
                 assignee_role_id=role,
-                reviewer_role_id=str(reviewer_role_id or "").strip() or None,
+                reviewer_role_id=reviewer,
                 dispatch_mode=dispatch_mode,
                 dispatch_text=dispatch_text,
             )

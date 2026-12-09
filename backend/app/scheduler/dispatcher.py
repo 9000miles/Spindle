@@ -24,6 +24,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from app.bootstrap.schema import Framework, FrameworkError, load_framework
 from app.domain.task import (
@@ -205,10 +206,8 @@ class TaskDispatcher(RetryMixin):
         with self._guard:
             self._waiting.discard(task_id)
             self._dequeue_locked(role_id, task_id)
-            if self._role_running.get(role_id) == task_id:
-                # 取消正在跑的那条：立刻释放角色槽，让队里的下一条能接上。
-                # 它的线程仍在跑，但 _run 末尾的终态检查会丢弃结果；_finish 再看到槽不是自己就不会误清。
-                self._role_running.pop(role_id, None)
+            # 不立刻释放角色槽：线程还在跑、还持锁，槽必须由 _finish 在线程真结束后释放。
+            # 否则下一条会抢在旧线程前面开工，同角色串行被打破。
             pending = self._timers.pop(task_id, None)
         if pending is not None:
             pending.cancel()  # 人取消了就别再自动重试
@@ -229,6 +228,14 @@ class TaskDispatcher(RetryMixin):
                 recovered.append(task.id)
         for task in self._tasks.list(self._project_id, state=BLOCKED):
             self._retry_or_escalate(task.id, "进程重启后恢复失败任务")
+        # 被屏障拦住的任务状态仍是 assigned，重启后内存 _waiting 没了；
+        # 依赖已齐的就重新起跑，没齐的重新 _defer 等下游放行。
+        for task in self._tasks.list(self._project_id, state=ASSIGNED):
+            if self._tasks.deps_ready(self._project_id, task.id):
+                if self._start(task, load_framework(self._project_dir)):
+                    recovered.append(task.id)
+            else:
+                self._defer(task, "进程重启后依赖仍未就绪")
         return recovered
 
     def release_ready(self) -> None:
@@ -336,6 +343,8 @@ class TaskDispatcher(RetryMixin):
             self.release_ready()
             return
         acquired: list[str] = []
+        stop_renew: threading.Event | None = None
+        renew_thread: threading.Thread | None = None
         try:
             resolved = model_config.resolve(
                 self._home,
@@ -361,6 +370,17 @@ class TaskDispatcher(RetryMixin):
                     task_id=task.id,
                     run_id=run_id,
                 )
+            # 长任务会超过锁租期：后台定时续租，避免锁过期后被别人并行写入
+            if acquired:
+                stop_renew = threading.Event()
+                renew_thread = threading.Thread(
+                    target=self._locks.renew_loop,
+                    args=(run_id,),
+                    kwargs={"stop": stop_renew.is_set},
+                    name=f"renew-{run_id}",
+                    daemon=True,
+                )
+                renew_thread.start()
             # 拿到锁（或无需锁）才放行：等齐在 _start 完成，这里播报执行期锁定
             self._barrier(task, run_id, acquired)
 
@@ -425,26 +445,31 @@ class TaskDispatcher(RetryMixin):
                     {"task_id": task.id, "candidate_id": candidate.id, "content": content},
                 )
             if self._on_submitted is not None:
-                # 验收失败不能把已提交任务打回 blocked：它已是 SUBMITTED，
-                # 失败要留在那个状态给人看见，所以异常就地吞掉并记事件。
                 submitted = self._tasks.get(self._project_id, task.id) or task
                 try:
                     self._on_submitted(submitted)
                 except Exception as exc:  # noqa: BLE001 - 回调来自编排层，错误要落事件而非中断调度
+                    # 验收没跑起来不是检查结论，任务不能停在 submitted 永远无人处理；
+                    # 转 blocked 走同一条失败自愈链（重试/上报），并记事件让人看得见。
                     self._events.append(
                         project_id=self._project_id,
                         type="review.failed",
                         task_id=task.id,
                         reason=str(exc),
                     )
-                    self._publish(self._project_id, "review.failed", run_id, {"task_id": task.id, "reason": str(exc)})
+                    self._publish(
+                        self._project_id, "review.failed", run_id,
+                        {"task_id": task.id, "reason": str(exc)},
+                    )
+                    self._block(submitted, run_id, f"验收失败：{exc}")
         except LockTimeout as exc:
             self._block(task, run_id, str(exc))
         except Exception as exc:
             self._block(task, run_id, str(exc))
         finally:
-            for path in acquired:
-                self._locks.release(run_id)
+            if stop_renew is not None:
+                stop_renew.set()  # 线程收尾：停续租、放锁，顺序不能反
+            self._locks.release(run_id)
             self._finish(task_id)
             self.release_ready()
 
@@ -479,17 +504,30 @@ class TaskDispatcher(RetryMixin):
             )
             return
         try:
-            self._tasks.transition(
+            moved = self._tasks.transition(
                 project_id=self._project_id,
                 task_id=task.id,
                 target=BLOCKED,
                 actor_type="system",
                 reason=reason,
             )
-        except TaskError:
-            pass
-        self._publish(self._project_id, "task.blocked", run_id, {"task_id": task.id, "reason": reason})
-        self._retry_or_escalate(task.id, reason)
+        except TaskError as exc:
+            # 迁移没成功就不能广播"已阻塞"：重读最新状态，终态/人工已处理的直接收手
+            latest = self._tasks.get(self._project_id, task.id)
+            if latest is None or latest.state in TERMINAL or latest.state == CANCELLED:
+                return
+            self._events.append(
+                project_id=self._project_id,
+                type="task.block_failed",
+                task_id=task.id,
+                reason=f"{exc}；原因为 {reason}",
+            )
+            return
+        self._publish(
+            self._project_id, "task.blocked", run_id,
+            {"task_id": task.id, "reason": reason},
+        )
+        self._retry_or_escalate(moved.id, reason)
 
     def _finish(self, task_id: str) -> None:
         """运行收尾：释放角色槽，自动接上该角色队列里的下一条。"""

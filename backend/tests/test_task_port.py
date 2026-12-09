@@ -86,11 +86,26 @@ def test_commander_can_dispatch_anyone(tmp_path: Path) -> None:
     port, dispatcher = _port(project_dir)
     for assignee in ("lead", "writer", "other"):
         created = port.create(
-            title=f"给 {assignee} 的活", acceptance_criteria="做完了", assignee_role_id=assignee
+            title=f"给 {assignee} 的活",
+            acceptance_criteria="做完了",
+            assignee_role_id=assignee,
+            reviewer_role_id="commander",
         )
         assert created["state"] == t.ASSIGNED
         assert created["assignee_role_id"] == assignee
     assert len(dispatcher.dispatched) == 3
+
+
+def test_commander_dispatch_requires_reviewer(tmp_path: Path) -> None:
+    """总指挥派活必须给出检查角色：没有检查的任务提交后会永久卡死。"""
+    project_dir = _project(tmp_path)
+    port, _ = _port(project_dir)
+    with pytest.raises(TaskPortError):
+        port.create(
+            title="没检查人",
+            acceptance_criteria="x",
+            assignee_role_id="writer",
+        )
 
 
 def test_lead_dispatches_downward_with_self_as_reviewer(tmp_path: Path) -> None:

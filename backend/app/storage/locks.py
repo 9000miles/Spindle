@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -57,7 +57,8 @@ class PathLocks:
             self._drop_expired(conn, now)
             for path in wanted:
                 row = conn.execute(
-                    "SELECT run_id FROM path_locks WHERE path = ?", (path,)
+                    "SELECT run_id FROM path_locks WHERE project_id = ? AND path = ?",
+                    (project_id, path),
                 ).fetchone()
                 if row is not None and row["run_id"] != run_id:
                     conn.rollback()
@@ -68,15 +69,14 @@ class PathLocks:
             for path in wanted:
                 conn.execute(
                     """INSERT INTO path_locks
-                       (path, project_id, task_id, run_id, acquired_at, expires_at)
+                       (project_id, path, task_id, run_id, acquired_at, expires_at)
                        VALUES (?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(path) DO UPDATE SET
-                         project_id=excluded.project_id,
+                       ON CONFLICT(project_id, path) DO UPDATE SET
                          task_id=excluded.task_id,
                          run_id=excluded.run_id,
                          acquired_at=excluded.acquired_at,
                          expires_at=excluded.expires_at""",
-                    (path, project_id, task_id, run_id, now, expires),
+                    (project_id, path, task_id, run_id, now, expires),
                 )
             conn.commit()
             return wanted
@@ -90,12 +90,34 @@ class PathLocks:
             expires = (datetime.now(UTC) + timedelta(seconds=ttl_seconds)).isoformat(
                 timespec="seconds"
             )
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE path_locks SET expires_at = ? WHERE run_id = ?", (expires, run_id)
             )
             conn.commit()
+            if cursor.rowcount == 0:
+                # 锁已过期/被回收：续租失败必须让运行停下，不能继续无锁写入
+                raise LockError(f"运行 {run_id} 的锁已失效，无法续租")
         finally:
             conn.close()
+
+    def renew_loop(
+        self, run_id: str, *, stop: Callable[[], bool], interval: float = DEFAULT_TTL_SECONDS / 3
+    ) -> None:
+        """后台续租循环：每 interval 秒续一次，stop 置位后退出。
+
+        shortcut: 仅续租，无法中断正在跑的模型调用；锁被别人抢走时本轮写入可能仍继续，
+        要彻底阻止需给 executor 加协作式取消点，届时再升级。
+        """
+        import time
+
+        while not stop():
+            time.sleep(interval)
+            if stop():
+                break
+            try:
+                self.renew(run_id)
+            except (LockError, sqlite3.Error):
+                break  # 锁已失效，停续租；运行结束的终态检查会丢弃结果
 
     def release(self, run_id: str) -> int:
         """释放该运行持有的全部锁；返回释放数量。"""
@@ -106,6 +128,8 @@ class PathLocks:
             return cursor.rowcount
         finally:
             conn.close()
+
+
 
     def held(self, project_id: str) -> list[dict[str, str]]:
         """当前持有的锁，用于任务页展示「谁在等谁」。"""

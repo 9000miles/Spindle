@@ -118,15 +118,16 @@ CREATE TABLE IF NOT EXISTS task_dependencies (
     PRIMARY KEY (task_id, depends_on_task_id)
 );
 
+-- 锁作用域是项目内路径：不同项目的同名文件互不干扰
 CREATE TABLE IF NOT EXISTS path_locks (
-    path        TEXT PRIMARY KEY,
     project_id  TEXT NOT NULL,
+    path        TEXT NOT NULL,
     task_id     TEXT,
     run_id      TEXT,
     acquired_at TEXT NOT NULL,
-    expires_at  TEXT NOT NULL
+    expires_at  TEXT NOT NULL,
+    PRIMARY KEY (project_id, path)
 );
-CREATE INDEX IF NOT EXISTS idx_path_locks_project ON path_locks (project_id);
 
 CREATE TABLE IF NOT EXISTS lesson_candidates (
     id               TEXT PRIMARY KEY,
@@ -188,5 +189,21 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     # 会话隔离：老库的事件没有 session_id，补列后由新写入逐步填充；历史事件留空不归属任何会话。
     if "session_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(events)")}:
         conn.execute("ALTER TABLE events ADD COLUMN session_id TEXT")
+    # 老库的 path_locks 主键只有 path，跨项目同名路径会串锁。锁是运行态临时数据，
+    # 进程重启本就该重新申请，重建表即可，不迁移旧锁记录。
+    lock_pk = {row["name"]: row["pk"] for row in conn.execute("PRAGMA table_info(path_locks)")}
+    if lock_pk and lock_pk.get("path") == 1 and not lock_pk.get("project_id"):
+        conn.execute("DROP TABLE path_locks")
+        conn.execute(
+            """CREATE TABLE path_locks (
+                   project_id TEXT NOT NULL,
+                   path TEXT NOT NULL,
+                   task_id TEXT,
+                   run_id TEXT,
+                   acquired_at TEXT NOT NULL,
+                   expires_at TEXT NOT NULL,
+                   PRIMARY KEY (project_id, path)
+               )"""
+        )
     conn.commit()
     return conn
