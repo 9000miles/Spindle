@@ -178,6 +178,8 @@ def recover_all(settings: Settings, projects: ProjectService) -> dict[str, list[
     单个项目恢复失败不能拖垮整个服务启动，所以逐个兜住异常并跳过。
     """
     recovered: dict[str, list[str]] = {}
+    # 上进程的线程已随进程消失，残留锁只会误挡重启后的任务；先清干净再恢复。
+    PathLocks(settings.state_db).clear_all()
     for project in projects.list():
         try:
             dispatcher = dispatcher_for(project.id, settings=settings, projects=projects)

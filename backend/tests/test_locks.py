@@ -96,3 +96,15 @@ def test_same_path_in_different_projects_is_independent(tmp_path: Path) -> None:
 
 def test_empty_paths_acquire_nothing(tmp_path: Path) -> None:
     assert _locks(tmp_path).acquire(project_id="p1", paths=[], run_id="r1") == []
+
+
+def test_clear_all_drops_every_project_lock(tmp_path: Path) -> None:
+    """进程重启会调用 clear_all：残留锁清干净，否则新任务被上进程的锁误挡。"""
+    locks = _locks(tmp_path)
+    locks.acquire(project_id="p1", paths=["docs/a.md"], run_id="r1")
+    locks.acquire(project_id="p2", paths=["docs/a.md"], run_id="r2")
+    locks.clear_all()
+    assert locks.held("p1") == []
+    assert locks.held("p2") == []
+    # 清完后同一路径可以被新运行重新拿到
+    locks.acquire(project_id="p1", paths=["docs/a.md"], run_id="r3")

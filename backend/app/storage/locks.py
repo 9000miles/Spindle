@@ -129,7 +129,17 @@ class PathLocks:
         finally:
             conn.close()
 
+    def clear_all(self) -> None:
+        """进程启动时清空全部锁：重启后上进程的线程已不存在，残留锁只会误挡新任务。
 
+        仅限启动路径调用；运行期调用会让正在跑的任务失去锁保护。
+        """
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM path_locks")
+            conn.commit()
+        finally:
+            conn.close()
 
     def held(self, project_id: str) -> list[dict[str, str]]:
         """当前持有的锁，用于任务页展示「谁在等谁」。"""
