@@ -80,6 +80,31 @@ def _payload(**overrides: Any) -> dict[str, Any]:
     return base
 
 
+def test_reviewed_events_not_truncated_by_replay_limit(tmp_path: Path) -> None:
+    """项目事件超过回放上限后，复盘详情仍要查到该任务全部 supervision.reviewed。"""
+    project_dir = _project(tmp_path)
+    service = _service(tmp_path, project_dir)
+    store = TaskStore(tmp_path / "state.db")
+    task = _supervising_task(tmp_path, store)
+    events = EventStore(tmp_path / "state.db")
+    # 先塞满 500 条无关事件，再写两条本任务的复盘事件。
+    for _ in range(505):
+        events.append(project_id="p1", type="noise", payload={})
+    store.transition(
+        project_id="p1", task_id=task.id, target=t.REWORK, actor_type="human",
+        reason="r1", supervision=_payload(conclusion="第一次复盘"),
+    )
+    # rework → running → submitted → reviewing → supervising，再确认第二次。
+    for target in (t.RUNNING, t.SUBMITTED, t.REVIEWING, t.SUPERVISING):
+        store.transition(project_id="p1", task_id=task.id, target=target, actor_type="system")
+    service.confirm(store.get("p1", task.id), _payload(conclusion="第二次复盘"))  # type: ignore[arg-type]
+    detail = service.detail(store.get("p1", task.id))  # type: ignore[arg-type]
+    assert len(detail["reviewed"]) == 2
+    assert {e["payload"]["conclusion"] for e in detail["reviewed"]} == {
+        "第一次复盘", "第二次复盘"
+    }
+
+
 def test_leave_supervising_without_review_is_rejected(tmp_path: Path) -> None:
     """硬校验：没有 supervision 结论，绝不能从 supervising 进入 rework。"""
     task = _supervising_task(tmp_path)

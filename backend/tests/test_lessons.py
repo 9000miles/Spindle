@@ -138,6 +138,68 @@ def test_double_decision_rejected(tmp_path: Path, monkeypatch) -> None:
         service.decide(cid, target=TARGET_DISCARD, reason="再审一次")
 
 
+def test_project_lesson_write_failure_keeps_proposed_and_retryable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """写文件失败：决策不落库、候选仍 proposed，随后重审能成功。"""
+    project_dir = _project(tmp_path)
+    service = _service(tmp_path, project_dir)
+    store = LessonStore(tmp_path / "state.db")
+    cid = _candidate(store, "写边界先确认")
+
+    from app.orchestrator import lessons as orch
+
+    def boom(self, content, reason):
+        raise OSError("磁盘写入失败")
+
+    monkeypatch.setattr(orch.LessonService, "_append_project_lesson", boom)
+    with pytest.raises(LessonServiceError):
+        service.decide(cid, target=TARGET_PROJECT_LESSON, reason="先读边界")
+
+    assert store.get_candidate(cid)["status"] == "proposed"
+    assert store.list_candidates(project_id="p1")[0]["decision"] is None
+    # 失败事件留给人工看见，且没有 recorded/decided 事件伪造成功
+    types = [e["type"] for e in EventStore(tmp_path / "state.db").after("p1", 0)]
+    assert "lesson.failed" in types
+    assert "lesson.decided" not in types
+
+    monkeypatch.setattr(orch.LessonService, "_append_project_lesson", lambda self, c, r: None)
+    result = service.decide(cid, target=TARGET_PROJECT_LESSON, reason="重试成功")
+    assert result["status"] == "recorded"
+    assert store.list_candidates(project_id="p1")[0]["decision"]["target"] == TARGET_PROJECT_LESSON
+
+
+def test_role_memory_failure_keeps_proposed_and_retryable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """模型失败：决策不落库、候选仍 proposed，随后重审能成功。"""
+    from app.models import config as model_config
+
+    project_dir = _project(tmp_path)
+    service = _service(tmp_path, project_dir)
+    store = LessonStore(tmp_path / "state.db")
+    cid = _candidate(store, "先确认写边界")
+
+    def fail_update(model, *, project_dir, role_id, content, reason, on_event=None):
+        raise RuntimeError("模型不可用")
+
+    monkeypatch.setattr(memory_update, "run_memory_update", fail_update)
+    monkeypatch.setattr(model_config, "resolve", lambda *a, **k: object())
+    with pytest.raises(LessonServiceError):
+        service.decide(cid, target=TARGET_ROLE_MEMORY, reason="该角色下次能用上")
+
+    assert store.get_candidate(cid)["status"] == "proposed"
+    assert store.list_candidates(project_id="p1")[0]["decision"] is None
+
+    def ok_update(model, *, project_dir, role_id, content, reason, on_event=None):
+        return "已记录"
+
+    monkeypatch.setattr(memory_update, "run_memory_update", ok_update)
+    result = service.decide(cid, target=TARGET_ROLE_MEMORY, reason="重试")
+    assert result["status"] == "recorded"
+    assert store.list_candidates(project_id="p1")[0]["decision"]["applied_run_id"]
+
+
 def test_submit_result_exposes_lessons(tmp_path: Path) -> None:
     """submit_result 工具把 lessons 带进 TaskRun；不经过模型也能断言契约。"""
     tool = executor.make_submit_tool()

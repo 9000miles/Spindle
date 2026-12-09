@@ -13,6 +13,7 @@ from typing import Any
 
 from app.domain.lesson import (
     STATUS_DISCARDED,
+    STATUS_PROPOSED,
     STATUS_RECORDED,
     TARGET_DISCARD,
     TARGET_PROJECT_LESSON,
@@ -68,49 +69,62 @@ class LessonService:
         reason: str,
         decided_by: str = "commander",
     ) -> dict[str, Any]:
-        """审核一条候选：落决策后按去向应用，整条链失败也要留下错误事件。"""
+        """先应用再落决策：任何失败都不留决策，候选保持 proposed 可重审。"""
         candidate = self._lessons.get_candidate(candidate_id)
         if candidate is None or candidate["project_id"] != self._project_id:
             raise LessonServiceError(f"候选不存在：{candidate_id}")
+        # 提前挡掉重复审核：失败重审的前提是候选未被标记终态
+        if candidate["status"] != STATUS_PROPOSED:
+            raise LessonServiceError("这条候选已经审核过")
+        # 决策合法性先校验，避免应用做完才发现参数无效
         try:
+            LessonDecision(
+                candidate_id=candidate_id, target=target, reason=reason, decided_by=decided_by
+            ).validate()
+        except LessonError as exc:
+            raise LessonServiceError(str(exc)) from exc
+
+        with self._guard:
+            # 锁内复查：两个并发审核只有一个能进应用阶段
+            current = self._lessons.get_candidate(candidate_id)
+            if current is None or current["status"] != STATUS_PROPOSED:
+                raise LessonServiceError("这条候选已经审核过")
+            applied_run_id = ""
+            final_status = STATUS_DISCARDED if target == TARGET_DISCARD else STATUS_RECORDED
+            try:
+                if target == TARGET_PROJECT_LESSON:
+                    self._append_project_lesson(candidate["content"], reason)
+                elif target == TARGET_ROLE_MEMORY:
+                    applied_run_id = self._run_memory_update(candidate, reason)
+            except Exception as exc:  # noqa: BLE001 - 应用失败必须给人看见，且决策不落库
+                self._emit("lesson.failed", candidate, {"reason": str(exc)})
+                raise LessonServiceError(f"经验应用失败：{exc}") from exc
             decision = LessonDecision(
                 candidate_id=candidate_id,
                 target=target,
                 reason=reason,
                 decided_by=decided_by,
+                applied_run_id=applied_run_id,
             )
-            decision.validate()
-        except LessonError as exc:
-            raise LessonServiceError(str(exc)) from exc
-
-        with self._guard:
             try:
-                self._lessons.save_decision(project_id=self._project_id, decision=decision)
+                self._lessons.finalize_decision(
+                    project_id=self._project_id, decision=decision, status=final_status
+                )
             except ValueError as exc:
                 raise LessonServiceError(str(exc)) from exc
             self._emit("lesson.decided", candidate, {"target": target, "reason": reason})
-            try:
-                if target == TARGET_DISCARD:
-                    self._lessons.mark_status(candidate_id, STATUS_DISCARDED)
-                    self._emit("lesson.discarded", candidate, {"reason": reason})
-                elif target == TARGET_PROJECT_LESSON:
-                    self._append_project_lesson(candidate["content"], reason)
-                    self._lessons.mark_status(candidate_id, STATUS_RECORDED)
-                    self._emit("lesson.recorded", candidate, {"target": target})
-                elif target == TARGET_ROLE_MEMORY:
-                    run_id = self._run_memory_update(candidate, reason)
-                    self._lessons.set_applied_run(candidate_id, run_id)
-                    self._lessons.mark_status(candidate_id, STATUS_RECORDED)
-                    self._emit(
-                        "lesson.recorded", candidate, {"target": target, "applied_run_id": run_id}
-                    )
-            except Exception as exc:  # noqa: BLE001 - 决策已落库，应用失败必须留事件给人看见
-                self._emit("lesson.failed", candidate, {"reason": str(exc)})
-                raise LessonServiceError(f"经验已决但写入失败：{exc}") from exc
+            if target == TARGET_DISCARD:
+                self._emit("lesson.discarded", candidate, {"reason": reason})
+            elif target == TARGET_PROJECT_LESSON:
+                self._emit("lesson.recorded", candidate, {"target": target})
+            else:
+                self._emit(
+                    "lesson.recorded", candidate, {"target": target, "applied_run_id": applied_run_id}
+                )
         return {
             "candidate_id": candidate_id,
             "target": target,
-            "status": self._lessons.get_candidate(candidate_id)["status"],
+            "status": final_status,
         }
 
     def _append_project_lesson(self, content: str, reason: str) -> None:

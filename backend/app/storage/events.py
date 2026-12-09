@@ -86,6 +86,27 @@ class EventStore:
             conn.close()
         return [_row_to_event(row) for row in rows]
 
+    def for_task(
+        self, project_id: str, task_id: str, *, type: str | None = None
+    ) -> list[dict[str, Any]]:
+        """按任务查全部事件，不受回放 limit 影响；复盘详情要查全不能靠 after(0)。"""
+        conn = init_db(self._db_path)
+        try:
+            if type:
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE project_id = ? AND task_id = ? AND type = ? "
+                    "ORDER BY id ASC",
+                    (project_id, task_id, type),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM events WHERE project_id = ? AND task_id = ? ORDER BY id ASC",
+                    (project_id, task_id),
+                ).fetchall()
+        finally:
+            conn.close()
+        return [_row_to_event(row) for row in rows]
+
     def latest_activity(self, project_id: str) -> str | None:
         """项目最近活动时间；项目卡片据此排序与显示相对时间。"""
         conn = init_db(self._db_path)

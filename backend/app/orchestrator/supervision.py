@@ -122,11 +122,10 @@ class SupervisionService:
     def detail(self, task: t.Task) -> dict[str, Any]:
         """任务详情页：复盘时给人看检查意见与执行摘要，作为四项复盘的依据。"""
         review = self._reviews.get(self._project_id, task.id) or {}
-        events = self._events.after(self._project_id, 0)
-        reviewed = [
-            event for event in events
-            if event["task_id"] == task.id and event["type"] == "supervision.reviewed"
-        ]
+        # 按任务直查全量，不能用 after(0)——它带 500 条回放上限，项目事件一多复盘就查不全。
+        reviewed = self._events.for_task(
+            self._project_id, task.id, type="supervision.reviewed"
+        )
         return {
             "review": review,
             "summary": task.summary,

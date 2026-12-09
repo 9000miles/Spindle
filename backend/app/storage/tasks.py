@@ -76,6 +76,33 @@ class TaskStore:
                     stamp,
                 ),
             )
+            # 创建也进事件流：重建任务时从这里拿到初始定义与创建时间。
+            conn.execute(
+                """INSERT INTO events
+                   (project_id, task_id, type, actor_type, actor_id, reason, payload, created_at)
+                   VALUES (?, ?, 'task.created', ?, ?, ?, ?, ?)""",
+                (
+                    project_id,
+                    new_id,
+                    "system",
+                    dispatched_by or "commander",
+                    "任务创建",
+                    json.dumps(
+                        {
+                            "title": clean_title,
+                            "acceptance_criteria": clean_criteria,
+                            "assignee_role_id": assignee_role_id,
+                            "reviewer_role_id": reviewer_role_id,
+                            "dispatch_mode": mode,
+                            "dispatch_text": dispatch_text,
+                            "parent_task_id": parent_task_id,
+                            "created_at": stamp,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    stamp,
+                ),
+            )
             conn.commit()
         finally:
             conn.close()
@@ -242,6 +269,20 @@ class TaskStore:
                 values.append(assignee_role_id)
             values.extend([project_id, task_id])
             conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE project_id = ? AND id = ?", values)
+            # 事件带上迁移后的 summary/产物/尝试次数，光看事件流就能重建任务当前状态。
+            state_row = conn.execute(
+                "SELECT summary, artifact_paths, attempt, assignee_role_id "
+                "FROM tasks WHERE project_id = ? AND id = ?",
+                (project_id, task_id),
+            ).fetchone()
+            state_payload: dict[str, Any] = {
+                "from": current,
+                "to": target,
+                "summary": state_row["summary"],
+                "artifact_paths": json.loads(state_row["artifact_paths"] or "[]"),
+                "attempt": int(state_row["attempt"]),
+                "assignee_role_id": state_row["assignee_role_id"],
+            }
             conn.execute(
                 """INSERT INTO events
                    (project_id, task_id, type, actor_type, actor_id, reason, payload, created_at)
@@ -252,7 +293,7 @@ class TaskStore:
                     actor_type,
                     actor_id,
                     reason,
-                    json.dumps({"from": current, "to": target}, ensure_ascii=False),
+                    json.dumps(state_payload, ensure_ascii=False),
                     stamp,
                 ),
             )

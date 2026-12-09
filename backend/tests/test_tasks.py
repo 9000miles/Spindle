@@ -69,7 +69,28 @@ def test_legal_transition_writes_event(tmp_path: Path) -> None:
     events = EventStore(tmp_path / "state.db").after("p1", 0)
     assert events[-1]["type"] == "task.state_changed"
     assert events[-1]["task_id"] == task.id
-    assert events[-1]["payload"] == {"from": t.CREATED, "to": t.ASSIGNED}
+    payload = events[-1]["payload"]
+    assert payload["from"] == t.CREATED and payload["to"] == t.ASSIGNED
+    # 事件带全迁移后的状态字段，光看事件流就能重建任务。
+    assert payload["summary"] == ""
+    assert payload["artifact_paths"] == []
+    assert payload["attempt"] == 1
+
+
+def test_create_writes_task_created_event(tmp_path: Path) -> None:
+    """创建要进事件流：初始定义与创建时间都在，重建才有起点。"""
+    store = _store(tmp_path)
+    task = store.create(
+        project_id="p1", title="写文档", acceptance_criteria="有 README",
+        assignee_role_id="dev", dispatch_text="把 README 写了",
+    )
+    events = EventStore(tmp_path / "state.db").after("p1", 0)
+    created = [e for e in events if e["type"] == "task.created"]
+    assert len(created) == 1
+    assert created[0]["task_id"] == task.id
+    assert created[0]["payload"]["title"] == "写文档"
+    assert created[0]["payload"]["dispatch_text"] == "把 README 写了"
+    assert created[0]["payload"]["created_at"]
 
 
 def test_illegal_transition_is_rejected(tmp_path: Path) -> None:

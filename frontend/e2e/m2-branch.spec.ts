@@ -33,7 +33,8 @@ test('分支A：人确认通过 → 已验收', async ({ page }) => {
   await enterAwaiting(page, T_ACCEPT)
   await page.getByRole('button', { name: '确认通过' }).click()
   await expect(page.getByText('已确认通过。')).toBeVisible({ timeout: 10000 })
-  await expect(page.getByText('已验收', { exact: true })).toBeVisible({ timeout: 10000 })
+  // 状态文字与字形图标同在一个 span，按 class 定位比 exact 文字更稳。
+  await expect(page.locator('.status-accepted')).toBeVisible({ timeout: 10000 })
 })
 
 test('分支B：驳回 → 上级复盘 → 返工 → 经验审核', async ({ page }) => {
@@ -45,7 +46,7 @@ test('分支B：驳回 → 上级复盘 → 返工 → 经验审核', async ({ p
   await page.getByPlaceholder('说明哪里不达标，便于上级复盘').fill('巡检：验收标准写得太粗，需返工细化')
   await page.getByRole('button', { name: '确认驳回' }).click()
   await expect(page.getByText('已驳回，进入上级复盘。')).toBeVisible({ timeout: 10000 })
-  await expect(page.getByText('复盘中', { exact: true })).toBeVisible({ timeout: 10000 })
+  await expect(page.locator('.status-supervising')).toBeVisible({ timeout: 10000 })
 
   // 2. 上级复盘：四项草案 + 结论 + 决定返工（用真实模型生成草案，再人编辑确认）
   await expect(page.getByText('上级复盘', { exact: true })).toBeVisible({ timeout: 10000 })
@@ -62,7 +63,7 @@ test('分支B：驳回 → 上级复盘 → 返工 → 经验审核', async ({ p
   await page.getByRole('radio', { name: '返工' }).check()
   await page.getByRole('button', { name: '确认复盘' }).click()
   await expect(page.getByText('复盘已确认，任务按决定流转。')).toBeVisible({ timeout: 10000 })
-  await expect(page.getByText('返工', { exact: true }).first()).toBeVisible({ timeout: 15000 })
+  await expect(page.locator('.status-rework').first()).toBeVisible({ timeout: 15000 })
 
   // 3. 经验审核：返工任务产出的经验候选，人定去向
   await page.goto('/projects/demo-app/lessons')

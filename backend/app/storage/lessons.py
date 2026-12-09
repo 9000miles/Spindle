@@ -1,7 +1,6 @@
 """经验候选与审核决策仓储：工作区级 state.db 的两张表。
 
-候选是运行产物、只追加；决策一条候选只有一次。审核决定书-Arbitrary 内容不落应用细节，
-应用结果（记忆 run id / 教训文件写入）由编排层回写状态与 applied_run_id。
+候选只追加；决策在应用成功后与候选终态同一事务落库，失败不留半成品。
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ from typing import Any
 from app.core.clock import now_iso
 from app.core.db import init_db
 from app.domain.lesson import (
-    STATUS_DECIDED,
     STATUS_DISCARDED,
     STATUS_PROPOSED,
     STATUS_RECORDED,
@@ -131,12 +129,23 @@ class LessonStore:
             return None
         return dict(row)
 
-    def save_decision(self, *, project_id: str, decision: LessonDecision) -> None:
-        """落审核决策并把候选标为 decided；同一候选重复审会报唯一约束错。"""
+    def finalize_decision(
+        self, *, project_id: str, decision: LessonDecision, status: str
+    ) -> None:
+        """决策与候选终态同一事务落库；重复审核报错，不覆盖既有决策。"""
+        if status not in (STATUS_RECORDED, STATUS_DISCARDED):
+            raise ValueError(f"未知候选终态：{status}")
         decision.validate()
         conn = init_db(self._db_path)
         try:
             conn.execute("BEGIN IMMEDIATE")
+            # 只推进仍待审的候选，重复审核在写锁内被挡住，不留悬空决策
+            cur = conn.execute(
+                "UPDATE lesson_candidates SET status = ? WHERE id = ? AND status = ?",
+                (status, decision.candidate_id, STATUS_PROPOSED),
+            )
+            if cur.rowcount != 1:
+                raise ValueError("这条候选已经审核过或不存在")
             conn.execute(
                 """INSERT INTO lesson_decisions
                    (id, project_id, candidate_id, target, reason, decided_by, applied_run_id, created_at)
@@ -147,39 +156,13 @@ class LessonStore:
                     decision.created_at or now_iso(),
                 ),
             )
-            conn.execute(
-                "UPDATE lesson_candidates SET status = ? WHERE id = ?",
-                (STATUS_DECIDED, decision.candidate_id),
-            )
             conn.commit()
         except sqlite3.IntegrityError as exc:
             conn.rollback()
             raise ValueError("这条候选已经审核过") from exc
-        finally:
-            conn.close()
-
-    def mark_status(self, candidate_id: str, status: str) -> None:
-        """应用结果回写：recorded（写入成功）或 discarded（丢弃）。"""
-        if status not in (STATUS_RECORDED, STATUS_DISCARDED, STATUS_DECIDED):
-            raise ValueError(f"未知候选状态：{status}")
-        conn = init_db(self._db_path)
-        try:
-            conn.execute(
-                "UPDATE lesson_candidates SET status = ? WHERE id = ?", (status, candidate_id)
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-    def set_applied_run(self, candidate_id: str, run_id: str) -> None:
-        """记忆更新 run 起好后回填 run_id，供审计追踪。"""
-        conn = init_db(self._db_path)
-        try:
-            conn.execute(
-                "UPDATE lesson_decisions SET applied_run_id = ? WHERE candidate_id = ?",
-                (run_id, candidate_id),
-            )
-            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
