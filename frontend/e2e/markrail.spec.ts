@@ -64,7 +64,7 @@ test('标记只算我的消息，系统通知不占位', async ({ page }) => {
   expect(new Set(ids).size).toBe(mine)
 })
 
-test('点击标记跳到对应消息', async ({ page }) => {
+test('点击标记跳到对应消息，并把它顶到消息窗最上面', async ({ page }) => {
   await open(page)
   await clickMark(page, 0)
   await expect
@@ -72,26 +72,106 @@ test('点击标记跳到对应消息', async ({ page }) => {
     .toBeLessThan(80)
 
   // 第一条我的消息要真的在视口里。
-  const top = await page.locator('.msg-user[id]').first().boundingBox()
+  const first = await page.locator('.msg-user[id]').first().boundingBox()
   const stream = await page.locator('.stream').boundingBox()
-  expect(top!.y).toBeGreaterThanOrEqual(stream!.y - 1)
-  expect(top!.y).toBeLessThan(stream!.y + stream!.height)
+  expect(first!.y).toBeGreaterThanOrEqual(stream!.y - 1)
+  expect(first!.y).toBeLessThan(stream!.y + stream!.height)
+
+  // 点中间某条：它要停在消息窗顶部（留 6px 呼吸位），而不是居中——顶部有固定起点才好认。
+  const at = Math.floor((await page.locator('.mark').count()) / 2)
+  await clickMark(page, at)
+  const target = page.locator('.msg-user[id]').nth(at)
+  await expect
+    .poll(async () => (await target.boundingBox())!.y, { timeout: 5000 })
+    .toBeLessThan(stream!.y + 40)
+  const box = await target.boundingBox()
+  expect(box!.y).toBeGreaterThan(stream!.y - 1)
+  expect(box!.y - stream!.y).toBeLessThan(40)
 })
 
-test('视口框跟随滚动，当前标记随内容变化', async ({ page }) => {
+test('鼠标停在标记上，高亮行就是鼠标下那一条', async ({ page }) => {
   await open(page)
-  const view = page.locator('.markrail-view')
-  await expect(view).toBeVisible({ timeout: 5000 })
+  const count = await page.locator('.mark').count()
+  const texts = await page.locator('.msg-user[id]').evaluateAll((els) =>
+    els.map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 12)),
+  )
 
-  // 重算在 rAF 里合帧，直接读 style.top 会读到上一帧的值；必须 poll 到稳定。
-  const topOf = () => view.evaluate((el) => parseFloat((el as HTMLElement).style.top))
+  // 回归点：预览窗曾经整窗垂直居中，鼠标下看着是上一条、高亮却落在下一条（差 30px）。
+  // 判据取「鼠标纵向位置落在哪一行」——贴着轨道上下两端时窗会贴边，高亮行不一定是正中，但必须是鼠标下那行。
+  for (const i of [12, 24, 36]) {
+    const { y } = await hoverMark(page, i)
+    const on = page.locator('.markrail-peek .peek-row.on')
+    await expect(on).toHaveCount(1)
+    expect(((await on.textContent()) ?? '').slice(0, 12)).toBe(texts[i])
 
-  await page.locator('.stream').evaluate((el) => { el.scrollTop = 0 })
-  await expect.poll(topOf, { timeout: 5000 }).toBeLessThan(0.05)
-  await expect.poll(async () => page.locator('.mark.active').count(), { timeout: 5000 }).toBe(1)
+    const rows = page.locator('.markrail-peek .peek-row')
+    const n = await rows.count()
+    let under = -1
+    for (let r = 0; r < n; r += 1) {
+      const box = (await rows.nth(r).boundingBox())!
+      if (y >= box.y && y <= box.y + box.height) under = r
+    }
+    expect(under).toBeGreaterThanOrEqual(0)
+    await expect(rows.nth(under)).toHaveClass(/on/)
+  }
+  expect(count).toBeGreaterThan(36)
+})
 
-  await page.locator('.stream').evaluate((el) => { el.scrollTop = el.scrollHeight })
-  await expect.poll(topOf, { timeout: 5000 }).toBeGreaterThan(0.5)
+test('预览窗里选某条时，轨道上对应标记同步高亮', async ({ page }) => {
+  await open(page)
+  await hoverMark(page, 20)
+  await expect(page.locator('.mark.linked')).toHaveCount(1)
+
+  const rows = page.locator('.markrail-peek .peek-row')
+  await rows.nth(1).hover()
+  // 轨道高亮仍只有一条，且随预览窗里指着的那行变化。
+  await expect(page.locator('.mark.linked')).toHaveCount(1)
+  const before = await page.locator('.mark').evaluateAll((els) =>
+    els.findIndex((el) => el.classList.contains('linked')),
+  )
+  await rows.nth(7).hover()
+  const after = await page.locator('.mark').evaluateAll((els) =>
+    els.findIndex((el) => el.classList.contains('linked')),
+  )
+  expect(after).toBe(before + 6)
+
+  // 对应的我的消息气泡也要描边，三处指同一件事。
+  const texts = await page.locator('.msg-user[id]').evaluateAll((els) =>
+    els.map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 12)),
+  )
+  const linked = (await page.locator('.markrail-peek .peek-row.on').textContent()) ?? ''
+  expect(linked.slice(0, 12)).toBe(texts[after])
+})
+
+test('鼠标从轨道移进预览窗，中间不踩空、预览不消失', async ({ page }) => {
+  await open(page)
+  const { y } = await hoverMark(page, 30)
+  const peek = page.locator('.markrail-peek')
+  await expect(peek).toBeVisible({ timeout: 5000 })
+  const box = (await peek.boundingBox())!
+  const track = await railBox(page)
+
+  // 回归点：轨道与预览窗之间夹着原生滚动条 + 6px 缝，鼠标横移经过就触发 mouseleave。
+  // 现在 stream 隐藏原生滚动条、预览窗紧贴轨道，一路上预览都要在。
+  for (let x = track.x + 4; x > box.x + 10; x -= 6) {
+    await page.mouse.move(x, y)
+    await expect(peek).toBeVisible()
+  }
+  // 进到窗里还能点。
+  await page.mouse.move(box.x + 20, box.y + box.height / 2)
+  await expect(peek).toBeVisible()
+})
+
+test('对话区不显示原生滚动条，轨道旁也没有多余竖条', async ({ page }) => {
+  await open(page)
+  // 轨道就是滚动条；原生条会横在轨道和预览窗之间，也让右缘出现两根并排的条。
+  const gutter = await page.locator('.stream').evaluate((el) => el.offsetWidth - el.clientWidth)
+  expect(gutter).toBe(0)
+  const scrollbarWidth = await page.locator('.stream').evaluate((el) => getComputedStyle(el).scrollbarWidth)
+  expect(scrollbarWidth).toBe('none')
+
+  // 轨道下方不再有「视口框」那块像滚动条滑块的灰色方块。
+  expect(await page.locator('.markrail-view').count()).toBe(0)
 })
 
 test('悬浮出鼠标附近 10 条消息，点其中一条跳过去', async ({ page }) => {

@@ -13,7 +13,11 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  /* 右侧标记轨就是滚动条：原生滚动条会横在轨道和悬浮窗之间，
+     鼠标移向悬浮窗时穿过它就会触发 mouseleave、预览瞬间消失。 */
+  scrollbar-width: none;
 }
+.stream::-webkit-scrollbar { width: 0; height: 0; }
 
 .chat-blank {
   margin: auto;
@@ -227,16 +231,6 @@
   height: 100%;
   cursor: pointer;
 }
-/* 视口框：对话一屏放不下时才有，明确「现在看的是这一段」。 */
-.markrail-view {
-  position: absolute;
-  left: 8px;
-  right: 4px;
-  min-height: 12px;
-  background: var(--ink4);
-  border-radius: 2px;
-  pointer-events: none;
-}
 .markrail:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 /* 标记只是视觉刻度，不接指针事件：相邻标记常常只差几像素，会互相遮挡，
    指针事件统一交给轨道按纵向位置找最近的一条。 */
@@ -266,13 +260,15 @@
 }
 .mark:hover::before,
 .mark:focus-visible::before { background: var(--dim); transform: translateY(-50%) scaleX(0.9); }
+/* 当前（视口上三分之一处那条）与预览窗指着的那条，用同一套强调，两边不打架。 */
+.mark.linked::before,
 .mark.active::before { background: var(--accent); transform: translateY(-50%) scaleX(1); }
 
-/* 悬浮时出「鼠标附近 10 条」的缩略列表，贴在轨道左侧，点任意一行跳过去。
-   它比轨道宽、伸进对话区，但只占约 10 行高，不遮整屏。 */
+/* 悬浮时出「鼠标附近 10 条」的缩略列表，紧贴轨道左侧、中间不留缝：
+   鼠标从轨道移进列表时一路都在同一个 nav 里，不会中途触发 mouseleave 把预览关掉。 */
 .markrail-peek {
   position: absolute;
-  right: calc(100% + 6px);
+  right: 100%;
   width: 236px;
   padding: 4px;
   background: var(--ink2);
@@ -284,11 +280,13 @@
   flex-direction: column;
   gap: 1px;
 }
-/* 每行一条：固定 20 字截断，强制一行，超出省略。 */
+/* 每行一条：固定 20 字截断，强制一行，超出省略。
+   行高 24px 是 JS 侧对齐高亮行用的常量，改这里要同步 PEEK_ROW_H。 */
 .peek-row {
-  padding: 3px 7px;
+  height: 24px;
+  padding: 0 7px;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 24px;
   color: var(--dim);
   white-space: nowrap;
   overflow: hidden;
