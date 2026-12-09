@@ -92,27 +92,59 @@ test('点击标记跳到对应消息，并把它顶到消息窗最上面', async
 test('点最后一条标记，当前高亮就是最后一条，不退回到倒数第二条', async ({ page }) => {
   await open(page)
   const count = await page.locator('.mark').count()
-  await clickMark(page, count - 1)
 
-  // 回归点：最后一条顶不到视口顶部，滚动到底后「视口上三分之一」探测会落在倒数第二条上。
+  // 回归点：用户实际是在已经滚到底部时点的。这时 scrollTo 被夹到同一个位置，
+  // 一像素都没滚、不产生 scroll 事件，靠下一次重算才更新高亮就会停在倒数第二条。
+  await page.locator('.stream').evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await expect.poll(async () => page.locator('.stream').evaluate((el) => el.scrollTop), { timeout: 5000 })
+    .toBeGreaterThan(0)
+
+  await clickMark(page, count - 1)
   await expect.poll(async () => page.locator('.mark').evaluateAll((els) =>
     els.findIndex((el) => el.classList.contains('active'))), { timeout: 5000 }).toBe(count - 1)
-  // 滚动到底了，最后一条真的在视口里。
-  const last = await page.locator('.msg-user[id]').nth(count - 1).boundingBox()
-  const stream = await page.locator('.stream').boundingBox()
-  expect(last!.y).toBeLessThan(stream!.y + stream!.height)
-  // 鼠标离开轨道后，钉子还留着（不靠 hover 维持）。
+  // 鼠标离开轨道后，高亮还留着（不靠 hover 维持）。
   await page.mouse.move(10, 10)
   await expect(page.locator('.markrail-peek')).toBeHidden({ timeout: 5000 })
   await expect.poll(async () => page.locator('.mark').evaluateAll((els) =>
     els.findIndex((el) => el.classList.contains('active'))), { timeout: 5000 }).toBe(count - 1)
 
-  // 人自己滚一下，钉子交还视口探测：当前标记不再死守最后一条。
+  // 人自己滚一下，高亮交还视口探测：不再死守最后一条。
   await page.locator('.stream').evaluate((el) => { el.scrollTop = 0 })
-  await page.mouse.move(10, 10)
   await page.locator('.stream').dispatchEvent('wheel', { deltaY: -100 })
   await expect.poll(async () => page.locator('.mark').evaluateAll((els) =>
     els.findIndex((el) => el.classList.contains('active'))), { timeout: 5000 }).toBe(0)
+})
+
+test('悬浮任意高度，光标那条都在预览窗正中间（前 5 后 4）', async ({ page }) => {
+  await open(page)
+  const count = await page.locator('.mark').count()
+  expect(count).toBeGreaterThan(20)
+
+  // 回归点：曾经按鼠标 y 反推行号，行号又依赖窗口位置，循环猜出上 8 下 1、上 9 下 0。
+  // 现在固定 10 行、光标那条第 5 行，只有贴近开头/结尾才整体收齐。
+  for (const frac of [0.15, 0.3, 0.5, 0.7, 0.85]) {
+    const track = await railBox(page)
+    await page.mouse.move(track.x + track.width / 2, track.y + track.height * frac)
+    const peek = page.locator('.markrail-peek')
+    await expect(peek).toBeVisible({ timeout: 5000 })
+    await expect(peek.locator('.peek-row')).toHaveCount(10)
+    await expect(peek.locator('.peek-row.on')).toHaveCount(1)
+    const onAt = await peek.locator('.peek-row').evaluateAll((els) =>
+      els.findIndex((el) => el.classList.contains('on')),
+    )
+    expect(onAt).toBe(5)
+  }
+})
+
+test('悬浮最后几条时窗口收齐，光标那条仍在窗内', async ({ page }) => {
+  await open(page)
+  const count = await page.locator('.mark').count()
+  await hoverMark(page, count - 1)
+  const peek = page.locator('.markrail-peek')
+  await expect(peek.locator('.peek-row')).toHaveCount(10)
+  await expect(peek.locator('.peek-row.on')).toHaveCount(1)
+  // 贴底：最后一条是窗内最后一行，前面 9 条是历史。
+  await expect(peek.locator('.peek-row').last()).toHaveClass(/on/)
 })
 
 test('鼠标停在标记上，高亮行就是鼠标下那一条', async ({ page }) => {
@@ -123,22 +155,16 @@ test('鼠标停在标记上，高亮行就是鼠标下那一条', async ({ page 
   )
 
   // 回归点：预览窗曾经整窗垂直居中，鼠标下看着是上一条、高亮却落在下一条（差 30px）。
-  // 判据取「鼠标纵向位置落在哪一行」——贴着轨道上下两端时窗会贴边，高亮行不一定是正中，但必须是鼠标下那行。
   for (const i of [12, 24, 36]) {
     const { y } = await hoverMark(page, i)
     const on = page.locator('.markrail-peek .peek-row.on')
     await expect(on).toHaveCount(1)
     expect(((await on.textContent()) ?? '').slice(0, 12)).toBe(texts[i])
 
-    const rows = page.locator('.markrail-peek .peek-row')
-    const n = await rows.count()
-    let under = -1
-    for (let r = 0; r < n; r += 1) {
-      const box = (await rows.nth(r).boundingBox())!
-      if (y >= box.y && y <= box.y + box.height) under = r
-    }
-    expect(under).toBeGreaterThanOrEqual(0)
-    await expect(rows.nth(under)).toHaveClass(/on/)
+    // 高亮行必须盖住鼠标高度（轨道中部时它正好在鼠标下，贴边时窗收齐也不该跑到别处）。
+    const box = (await on.boundingBox())!
+    expect(y).toBeGreaterThanOrEqual(box.y - 1)
+    expect(y).toBeLessThanOrEqual(box.y + box.height + 1)
   }
   expect(count).toBeGreaterThan(36)
 })

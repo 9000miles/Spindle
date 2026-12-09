@@ -24,8 +24,10 @@ interface Geometry {
 
 const EMPTY_GEO: Geometry = { marks: [], current: null, height: 0 }
 
-/** 悬浮预览窗一次列出的条数：以鼠标所在那条为中心，上下各取一半。 */
+/** 悬浮预览窗一次列出的条数：光标那条居中，前 5 后 5。 */
 const PEEK_ROWS = 10
+/** 光标那条上面还有几条。 */
+const PEEK_HALF = 5
 /** 预览窗每行的固定字符数，超出截断加省略号，保证每行都是一行。 */
 const PEEK_CHARS = 20
 /** 行高与间距必须与 stream.css 的 .peek-row 一致：靠它把高亮行钉在鼠标高度上。 */
@@ -154,10 +156,21 @@ export function MessageStream({
     if (!stream || !el) return
     const top = stream.scrollTop + el.getBoundingClientRect().top - stream.getBoundingClientRect().top
     pin.current = id
+    // 立即把当前标记换过去：已经在底部时 scrollTo 会被夹到同一个位置、不产生 scroll 事件，
+    // 靠下一次重算才更新的话，高亮会一直停在探测出来的倒数第二条上。
+    setGeo((geo) => ({ ...geo, current: id }))
     stream.scrollTo({ top: Math.max(0, top - 6), behavior: 'smooth' })
   }
   const peekMark = geo.marks.find((mark) => mark.id === peek?.id) ?? null
   const trackRef = useRef<HTMLDivElement | null>(null)
+  /** 轨道顶部在视口里的 y，预览窗按视口收边时要用。 */
+  const [trackTop, setTrackTop] = useState(0)
+  useEffect(() => {
+    const update = () => setTrackTop(trackRef.current?.getBoundingClientRect().top ?? 0)
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
 
   // 标记之间的间距可能只有几像素，逐个当点击目标会互相遮挡（点第 1 条落到第 2 条上）。
   // 所以整条轨道只接一次指针事件：按鼠标纵向位置找最近的标记。
@@ -173,16 +186,18 @@ export function MessageStream({
     return best
   }
 
-  // 预览窗列出鼠标附近的一段历史：以鼠标那条为准，上下各补一半，到边界自动收齐。
-  // 起点按「高亮行要落在鼠标高度」反推，否则贴着轨道上下两端时高亮行会被顶开几十像素。
-  const peekStart = (mark: Mark | null, y: number): number => {
+  // 预览窗固定列出鼠标附近 10 条：光标那条永远是第 5 行，前 5 后 5。
+  // 只有贴近开头/结尾时窗口才整体收齐（前面不足 5 条就多显示后面的）。
+  const peekStart = (mark: Mark | null): number => {
     if (!mark) return 0
     const at = geo.marks.findIndex((item) => item.id === mark.id)
-    return clamp(at - rowIndexAt(y), 0, Math.max(0, geo.marks.length - PEEK_ROWS))
+    return clamp(at - PEEK_HALF, 0, Math.max(0, geo.marks.length - PEEK_ROWS))
   }
 
-  const start = peekStart(peekMark, peek?.y ?? 0)
+  const start = peekStart(peekMark)
   const windowRows = peekMark ? geo.marks.slice(start, start + PEEK_ROWS) : []
+  /** 鼠标那条在预览窗里的行号：正常恒为 5，贴边时才变。 */
+  const peekRow = peekMark ? geo.marks.findIndex((item) => item.id === peekMark.id) - start : 0
   /** 预览窗里正指着的那条；没有就退回鼠标在轨道上那条。两边高亮必须同步。 */
   const focusId = hoverRow ?? peek?.id ?? null
 
@@ -292,7 +307,7 @@ export function MessageStream({
             className="markrail-peek"
             role="listbox"
             aria-label="附近消息"
-            style={{ top: `${peekTop(peek?.y ?? 0, geo.height, windowRows.findIndex((m) => m.id === peek?.id))}px` }}
+            style={{ top: `${peekTop(peek?.y ?? 0, peekRow, trackTop)}px` }}
             onMouseLeave={() => setHoverRow(null)}
           >
             {windowRows.map((mark) => (
@@ -327,18 +342,16 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
 
-/** 预览窗固定 10 行、行高固定：鼠标在轨道内的 y 落在第几行，高亮行就摆在哪一行。
-    这样贴着轨道上下两端时，窗会贴边收齐，而不是把高亮行顶到离鼠标几十像素的地方。 */
-function rowIndexAt(y: number) {
-  const inner = y - PEEK_PAD - PEEK_ROW_H / 2
-  return clamp(Math.round(inner / (PEEK_ROW_H + PEEK_GAP)), 0, PEEK_ROWS - 1)
-}
-
-/** 预览窗的 top：让高亮行中心正好落在鼠标高度，再收进轨道范围。 */
-function peekTop(y: number, height: number, rowIndex: number) {
+/** 预览窗固定 10 行、行高固定：把光标那条摆在第 5 行，正好落在鼠标高度上。
+    只按视口收边、不按轨道收边——按轨道收边时上下两端的高亮行会被顶开几十像素，
+    看起来像「选中了上一条」或「列表不跟着鼠标走」。 */
+function peekTop(y: number, rowIndex: number, railTop: number) {
   const windowH = PEEK_ROWS * PEEK_ROW_H + (PEEK_ROWS - 1) * PEEK_GAP + PEEK_PAD * 2 + 2
   const rowCenter = PEEK_PAD + Math.max(0, rowIndex) * (PEEK_ROW_H + PEEK_GAP) + PEEK_ROW_H / 2
-  return Math.round(clamp(y - rowCenter, 0, Math.max(0, height - windowH)))
+  // 窗 top 相对轨道；换算成「窗顶不越过视口顶 / 底」的上下界。
+  const min = -railTop
+  const max = window.innerHeight - railTop - windowH
+  return Math.round(clamp(y - rowCenter, min, Math.max(min, max)))
 }
 
 /** 一行一条：固定字符数截断，超出加省略号，换行符压成空格，保证真的是「一行」。 */
