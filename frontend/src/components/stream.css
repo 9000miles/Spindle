@@ -212,102 +212,86 @@
   overflow: auto;
 }
 
-/* 我的消息定位轨：参考 DSH 轮次导航——右缘横线标记，active/preview 三档宽度，上下渐隐。
-   滚动与渐隐必须放在内层：外层若 overflow 或 mask，绝对定位的总览浮层会被裁掉/变透明。 */
+/* 我的消息定位轨：不是独立小列表，而是对话内容的缩略地图。
+   轨道高度 = 整段对话，标记按消息真实位置钉上去，视口框显示「现在看到哪」。
+   外层不设 overflow / mask：绝对定位的预览框会被裁掉或变透明。 */
 .markrail {
   position: relative;
   flex: 0 0 28px;
   border-left: 1px solid var(--line2);
-  max-height: 100%;
-  display: flex;
-  flex-direction: column;
+  /* 轨道高度必须与对话视口严格等高，百分比 top 才能和内容比例 1:1；
+     首尾标记溢出半高不裁剪即可，不加 padding。 */
 }
 .markrail-track {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  padding: 24px 6px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  /* 上下渐隐，暗示可滚动 */
-  mask-image: linear-gradient(transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+  position: relative;
+  height: 100%;
+  cursor: pointer;
 }
-.markrail-track::-webkit-scrollbar { display: none; }
+/* 视口框：对话一屏放不下时才有，明确「现在看的是这一段」。 */
+.markrail-view {
+  position: absolute;
+  left: 8px;
+  right: 4px;
+  min-height: 12px;
+  background: var(--ink4);
+  border-radius: 2px;
+  pointer-events: none;
+}
+.markrail:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+/* 标记只是视觉刻度，不接指针事件：相邻标记常常只差几像素，会互相遮挡，
+   指针事件统一交给轨道按纵向位置找最近的一条。 */
 .mark {
-  flex: 0 0 auto;
-  width: 100%;
+  position: absolute;
+  right: 0;
+  width: 28px;
   height: 10px;
+  margin-top: -5px;
   padding: 0;
   border: none;
-  border-radius: 8px;
   background: none;
-  cursor: pointer;
-  position: relative;
+  pointer-events: none;
 }
 .mark::before {
   content: '';
   position: absolute;
   top: 50%;
-  right: 0;
+  right: 4px;
   width: 16px;
   height: 2px;
   border-radius: 2px;
   background: var(--faint);
-  transform-origin: right center;
   transform: translateY(-50%) scaleX(0.6);
+  transform-origin: right center;
   transition: transform .14s, background-color .14s;
 }
-.mark.preview::before { background: var(--dim); transform: translateY(-50%) scaleX(0.9); }
+.mark:hover::before,
+.mark:focus-visible::before { background: var(--dim); transform: translateY(-50%) scaleX(0.9); }
 .mark.active::before { background: var(--accent); transform: translateY(-50%) scaleX(1); }
-/* 整轨总览：悬浮任意标记即一次列出所有我的消息，显示完整文本。 */
-.markrail-overview {
-  display: none;
+
+/* 悬浮单条标记才出预览，贴在该标记高度上；不再整轨弹一个大浮层盖住对话。 */
+.markrail-peek {
   position: absolute;
-  right: calc(100% + 8px);
-  top: 12px;
-  width: 320px;
-  max-height: 70vh;
-  overflow-y: auto;
-  padding: 8px 6px;
+  right: calc(100% + 6px);
+  transform: translateY(-50%);
+  width: 260px;
+  padding: 7px 9px;
   background: var(--ink2);
   border: 1px solid var(--line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
+  pointer-events: none;
   z-index: 6;
-}
-.markrail:hover .markrail-overview,
-.markrail:focus-within .markrail-overview { display: block; }
-.ov-title {
-  padding: 2px 6px 8px;
-  font: 11px var(--mono);
-  color: var(--faint);
-  border-bottom: 1px solid var(--line2);
-  margin-bottom: 4px;
-}
-.ov-row {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 6px;
-  background: none;
-  border: none;
-  border-left: 2px solid transparent;
-  text-align: left;
-  cursor: pointer;
-  color: var(--dim);
+  flex-direction: column;
+  gap: 4px;
 }
-.ov-row:hover { background: var(--ink4); color: var(--text); }
-.ov-row.active { border-left-color: var(--accent-hi); color: var(--text); }
-.ov-no { flex: 0 0 auto; font-size: 10px; color: var(--faint); }
-.ov-text {
-  flex: 1;
-  min-width: 0;
+.peek-no { font-size: 10px; color: var(--faint); }
+.peek-text {
   font-size: 12px;
   line-height: 1.5;
-  white-space: normal;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
-.ov-row:hover .ov-text,
-.ov-row.active .ov-text { color: var(--text); }
