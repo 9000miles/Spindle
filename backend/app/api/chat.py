@@ -28,7 +28,7 @@ from app.domain.chat import (
     normalize_session_type,
 )
 from app.domain.project_service import ProjectService
-from app.domain.task import Task
+from app.domain.task import RETRY_LIMIT, Task
 from app.orchestrator.chat import ChatService
 from app.orchestrator.proposals import ProposalService
 from app.orchestrator.runs import ActiveRuns, RunBusy
@@ -151,6 +151,33 @@ def notify_task_cancelled(project_id: str, *, task: Task, reason: str) -> str | 
     派单人是总指挥（"commander"）就进总指挥会话，是某个角色就进该角色会话。
     返回本轮 run_id；对方正忙时只落消息、不起运行，返回 None。
     """
+    content = (
+        f"[系统] 你派出的任务「{task.title}」已被用户取消。"
+        + (f"用户给的原因：{reason}。" if reason.strip() else "")
+        + "请重新规划这个任务接下来怎么办；如果取消原因不清楚，先问用户觉得哪里不妥。"
+    )
+    return _notify_dispatcher(
+        project_id, task=task, content=content, kind="task_cancelled"
+    )
+
+
+def notify_task_escalated(project_id: str, *, task: Task, reason: str) -> str | None:
+    """任务重试用尽：通知派单人接手复盘，或交给它的上级。
+
+    派单人是总指挥就由总指挥复盘；派单人是角色就由该角色复盘——它处理不了
+    自然会往自己的上级递，这就是组织树逐级上报的落点。
+    """
+    content = (
+        f"[系统] 你派出的任务「{task.title}」已自动重试 {RETRY_LIMIT} 次仍失败，"
+        f"现在交回给你复盘。失败原因：{reason or '（未记录）'}。"
+        "请判断是任务定义、人选、支持资源还是组织本身的问题，给出下一步；"
+        "如果这超出你的职权，交给你的上级处理。"
+    )
+    return _notify_dispatcher(project_id, task=task, content=content, kind="task_escalated")
+
+
+def _notify_dispatcher(project_id: str, *, task: Task, content: str, kind: str) -> str | None:
+    """把系统通知投递给派单人的会话；正忙时只落消息，不抢运行。"""
     if _settings is None:  # pragma: no cover - configure 一定先于任何请求
         return None
     from app.domain.chat import role_session_type
@@ -159,12 +186,7 @@ def notify_task_cancelled(project_id: str, *, task: Task, reason: str) -> str | 
     session_type = (
         SESSION_COMMANDER if dispatcher == SESSION_COMMANDER else role_session_type(dispatcher)
     )
-    content = (
-        f"[系统] 你派出的任务「{task.title}」已被用户取消。"
-        + (f"用户给的原因：{reason}。" if reason.strip() else "")
-        + "请重新规划这个任务接下来怎么办；如果取消原因不清楚，先问用户觉得哪里不妥。"
-    )
-    extra = {"kind": "task_cancelled", "task_title": task.title}
+    extra = {"kind": kind, "task_title": task.title}
     service = build_service(project_id, session_type, _settings, ProjectService(_settings))
     run_id = new_run_id()
     try:

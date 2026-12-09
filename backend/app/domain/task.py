@@ -38,13 +38,19 @@ TRANSITIONS: dict[str, frozenset[str]] = {
     AWAITING_HUMAN: frozenset({ACCEPTED, SUPERVISING, CANCELLED}),
     REWORK: frozenset({RUNNING, CANCELLED}),
     ESCALATED: frozenset({ASSIGNED, CANCELLED}),
-    BLOCKED: frozenset({SUPERVISING, CANCELLED}),
+    # blocked 是失败落点，不是死路：可进复盘，也可由派单人决定重跑（回到 assigned）
+    BLOCKED: frozenset({SUPERVISING, ASSIGNED, CANCELLED}),
     ACCEPTED: frozenset(),
     CANCELLED: frozenset(),
 }
 
 # 这些目标状态必须有 supervision.reviewed 事件才能进入
 NEEDS_SUPERVISION = frozenset({REWORK, ASSIGNED, ESCALATED})
+
+# 失败自愈：角色先自己扛，重试到上限才惊动派单人。
+# 2 次 / 30 秒的依据是偶发失败（超时、限流、锁租期）基本能自恢复，再多就是真问题，硬试只烧钱。
+RETRY_LIMIT = 2
+RETRY_DELAY_SECONDS = 30.0
 
 # 执行时机：总指挥派活时自己判断，而不是一律指派即开工
 DISPATCH_NOW = "now"  # 立刻开工
@@ -112,6 +118,14 @@ def normalize_dispatch_mode(mode: str | None) -> str:
     return value
 
 
+def should_retry(attempt: int) -> bool:
+    """失败后还能不能再试一次：attempt 是已尝试次数，重试到上限就不再自动跑。
+
+    判定放领域层，调度层与编排层用同一把尺子，避免两处各算一遍算错。
+    """
+    return attempt <= RETRY_LIMIT
+
+
 def normalize_title(title: str) -> str:
     cleaned = (title or "").strip()
     if not cleaned:
@@ -156,6 +170,8 @@ __all__ = [
     "ESCALATED",
     "NEEDS_SUPERVISION",
     "REVIEWING",
+    "RETRY_DELAY_SECONDS",
+    "RETRY_LIMIT",
     "REWORK",
     "RUNNING",
     "SUBMITTED",
@@ -171,4 +187,5 @@ __all__ = [
     "normalize_dispatch_mode",
     "normalize_criteria",
     "normalize_title",
+    "should_retry",
 ]

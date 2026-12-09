@@ -10,12 +10,14 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from app.api.chat import publish
+from app.api.chat import notify_task_escalated, publish
+from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
 from app.orchestrator.lessons import LessonService
 from app.orchestrator.review import ReviewService
 from app.orchestrator.supervision import SupervisionService
+from app.orchestrator.tasks import TaskPort
 from app.scheduler.dispatcher import TaskDispatcher
 from app.storage.events import EventStore
 from app.storage.lessons import LessonStore
@@ -74,7 +76,15 @@ def dispatcher_for(
             publish=publish_sink,
             lessons=lessons,
             on_submitted=review.run_review,
+            on_escalated=lambda task, reason: notify_task_escalated(
+                project_id, task=task, reason=reason
+            ),
         )
+        # 派活端口要拿 dispatcher 本身，只能在 dispatcher 建好之后回填
+        if check_framework(project_dir)[0] == FRAMEWORK_VALID:
+            dispatcher.attach_dispatch_port(
+                TaskPort(store=tasks, dispatcher=dispatcher, project_dir=project_dir)
+            )
         release_holder.append(dispatcher.release_ready)
         lesson_service = LessonService(
             lessons=lessons,

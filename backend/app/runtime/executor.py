@@ -3,6 +3,10 @@
 与总指挥的区别只有三点：系统提示词来自角色定义与任务本身；文件工具放开写，
 但写范围由 role.yaml 的 boundaries.write 决定；必须调用 submit_result 才算提交，
 不调用就一直停在 running——宁可卡住让人看见，也不要假装干完了。
+
+每个角色都是自己子树的负责人，所以运行里也挂派活工具：能给树下的人建任务，
+派单人记成自己，结果默认回到自己这里验收。范围校验在编排层（TaskPort），
+这里只把参数原样递过去，运行时不做第二套规则。
 """
 
 from __future__ import annotations
@@ -20,6 +24,9 @@ from app.bootstrap.schema import Framework, FrameworkError, load_framework
 from app.domain.task import Task
 from app.models.config import ResolvedModel
 from app.runtime.agent import MAX_STEPS, EventSink, run
+
+# 派活端口：由编排层注入，运行时只提结构化参数，不碰数据库
+DispatchPort = Any
 
 # 角色提示词的骨架；只讲规则，不含任何组织模板
 SYSTEM_PROMPT = """你是 {title}（角色 id：{role_id}），在项目「{project_name}」里工作。
@@ -45,7 +52,16 @@ summary 写你做了什么、改动了哪些文件、还有哪些没做；artifa
 有值得沉淀的经验时一并放 lessons（场景、问题、有效做法、适用范围写清楚）；
 没有就留空。经验只是候选，由总指挥审核后决定去向，你不能直接写记忆或教训文件。
 不调用 submit_result 视为没提交，任务会一直停在运行中。
-{memory}"""
+{dispatch}{memory}"""
+
+# 派活说明：只在角色确有下级时出现，避免没下属的角色读到一段空规则
+DISPATCH_SECTION = """
+## 带人
+你是 {title} 这个岗位的负责人，可以给自己树下的角色派活（{subordinates}）：
+先 list_my_team 确认有哪些人，再用 create_task 建任务并指派。
+验收标准要写清怎么算干完；检查角色默认就是你自己，除非你指定树内另一个人。
+只给自己树下的人派活，跨团队的需求要交给共同上级。
+"""
 
 # 角色独立对话的提示词：不带任务上下文与提交工具，只让角色以自己的身份聊天。
 DIALOG_PROMPT = """你是 {title}（角色 id：{role_id}），在项目「{project_name}」里与人对话。
@@ -83,12 +99,18 @@ def run_task(
     task: Task,
     role_id: str,
     messages: Sequence[BaseMessage] | None = None,
+    dispatch: DispatchPort | None = None,
     on_event: EventSink | None = None,
 ) -> TaskRun:
-    """跑一条任务；role 必须在框架里存在，否则抛错而不是猜一个默认角色。"""
+    """跑一条任务；role 必须在框架里存在，否则抛错而不是猜一个默认角色。
+
+    dispatch 为空表示这个角色没有派活能力（例如框架里没有下级）；此时不挂
+    create_task，免得模型看到工具却用不了。
+    """
     framework = load_framework(project_dir)
     role = framework.role(role_id)
     write_paths = _write_paths(role.definition)
+    team = framework.descendants(role_id)
     prompt = build_prompt(
         framework=framework,
         task=task,
@@ -116,13 +138,17 @@ def run_task(
         result.lesson_candidates = [(item or "").strip() for item in (lessons or []) if (item or "").strip()]
         return "已提交。"
 
+    tools: list[BaseTool] = [submit_result]
+    if dispatch is not None and team:
+        tools.extend(_team_tools(dispatch, role_id, role.title, framework))
+
     history = list(messages) if messages else [HumanMessage(content=f"开始执行任务：{task.title}")]
     agent_run = run(
         model,
         project_dir=project_dir,
         system_prompt=prompt,
         messages=history,
-        tools=[submit_result],
+        tools=tools,
         max_steps=MAX_STEPS,
         write_paths=write_paths,
         on_event=on_event,
@@ -130,6 +156,58 @@ def run_task(
     result.final_text = agent_run.final_text
     result.events = agent_run.events
     return result
+
+
+def _team_tools(
+    dispatch: DispatchPort, role_id: str, title: str, framework: Framework
+) -> list[BaseTool]:
+    """给有下级的角色挂派活工具：范围与默认检查角色都由编排层判定。"""
+
+    @tool("list_my_team")
+    def list_my_team() -> list[dict[str, str]]:
+        """列出你能派活的角色（你的直属与隔级下属，不含你自己）。"""
+        ids = framework.descendants(role_id)
+        return [
+            {"id": role.id, "title": role.title}
+            for role in framework.roles
+            if role.id in ids
+        ]
+
+    @tool("create_task")
+    def create_task(
+        title: str,
+        acceptance_criteria: str,
+        assignee_role_id: str,
+        dispatch_mode: str = "now",
+        dispatch_text: str = "",
+    ) -> dict[str, Any]:
+        """给自己树下的角色建任务并指派；检查角色默认是你自己。
+
+        Args:
+            title: 任务标题
+            acceptance_criteria: 验收标准，指派后冻结
+            assignee_role_id: 执行角色，必须在你树下（先 list_my_team）
+            dispatch_mode: now 立刻开工 / piggyback 捎带干 / queued 排队
+            dispatch_text: 给人看的派活说明
+        """
+        clean_title = str(title or "").strip()
+        clean_criteria = str(acceptance_criteria or "").strip()
+        if not clean_title or not clean_criteria:
+            return {"error": "title 与 acceptance_criteria 都不能为空"}
+        try:
+            created = dispatch.create(
+                title=clean_title,
+                acceptance_criteria=clean_criteria,
+                assignee_role_id=str(assignee_role_id or "").strip(),
+                dispatch_mode=dispatch_mode,
+                dispatch_text=dispatch_text,
+                dispatched_by=role_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 编排层错误原样回给模型，让它改参数
+            return {"error": str(exc)}
+        return {"task_id": created["id"], "state": created["state"], "note": f"已派给 {assignee_role_id}"}
+
+    return [list_my_team, create_task]
 
 
 def build_prompt(
@@ -145,6 +223,12 @@ def build_prompt(
     definition = framework.role(role_id).definition
     mission = str(definition.get("mission") or "（角色定义未写 mission）").strip()
     scope = "\n".join(f"- {path}" for path in write_paths) if write_paths else NO_BOUNDARY
+    team = [
+        f"{role.title}（{role.id}）"
+        for role in framework.roles
+        if role.id in framework.descendants(role_id)
+    ]
+    dispatch = DISPATCH_SECTION.format(title=title, subordinates="、".join(team)) if team else ""
     return SYSTEM_PROMPT.format(
         title=title,
         role_id=role_id,
@@ -155,6 +239,7 @@ def build_prompt(
         task_id=task.id,
         title_of_task=task.title,
         criteria=task.acceptance_criteria or "（未写验收标准，按任务标题判断）",
+        dispatch=dispatch,
         memory=_memory_section(project_dir, role_id),
     )
 

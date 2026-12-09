@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,14 @@ def _project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _dispatcher(tmp_path: Path, project_dir: Path, events: list[Any] | None = None) -> TaskDispatcher:
+def _dispatcher(
+    tmp_path: Path,
+    project_dir: Path,
+    events: list[Any] | None = None,
+    *,
+    retry_delay: float = t.RETRY_DELAY_SECONDS,
+    on_escalated: Any | None = None,
+) -> TaskDispatcher:
     published: list[Any] = events if events is not None else []
     return TaskDispatcher(
         tasks=TaskStore(tmp_path / "state.db"),
@@ -47,6 +55,8 @@ def _dispatcher(tmp_path: Path, project_dir: Path, events: list[Any] | None = No
         project_id="p1",
         project_dir=project_dir,
         publish=lambda pid, kind, run_id, payload: published.append((kind, payload)),
+        retry_delay=retry_delay,
+        on_escalated=on_escalated,
     )
 
 
@@ -115,57 +125,111 @@ def test_now_task_runs_and_submits(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert dispatcher.current_runs() == {}
 
 
-def test_no_submit_blocks_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """角色不提交结果就进 blocked，不能静默当成功。"""
-    import app.scheduler.dispatcher as dispatcher_module
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _NotSubmitted())
-
-    project_dir = _project(tmp_path)
-    dispatcher = _dispatcher(tmp_path, project_dir)
-    task = _assigned(tmp_path)
-    dispatcher.dispatch(task)
+def _wait_state(
+    tmp_path: Path, task_id: str, states: tuple[str, ...], *, timeout: float = 10
+) -> t.Task:
+    """等任务落到目标状态之一；超时返回最后看到的快照，由断言给出真实值。"""
     import time
 
-    deadline = time.time() + 5
+    deadline = time.time() + timeout
+    moved = TaskStore(tmp_path / "state.db").get("p1", task_id)
     while time.time() < deadline:
-        moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
-        assert moved is not None
-        if moved.state == t.BLOCKED:
-            break
+        moved = TaskStore(tmp_path / "state.db").get("p1", task_id)
+        if moved is not None and moved.state in states:
+            return moved
         time.sleep(0.02)
-    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
     assert moved is not None
-    assert moved.state == t.BLOCKED
+    return moved
+
+
+def test_no_submit_is_retried_then_escalated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """角色不提交就进 blocked，但 blocked 不是死路：重试用尽才推进复盘。"""
+    import app.scheduler.dispatcher as dispatcher_module
+
+    calls: list[int] = []
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(
+        dispatcher_module.executor,
+        "run_task",
+        lambda *a, **k: (calls.append(1), _NotSubmitted())[1],
+    )
+
+    project_dir = _project(tmp_path)
+    escalated: list[str] = []
+    dispatcher = _dispatcher(
+        tmp_path,
+        project_dir,
+        retry_delay=0.01,
+        on_escalated=lambda task, reason: escalated.append(task.id),
+    )
+    task = _assigned(tmp_path)
+    dispatcher.dispatch(task)
+
+    moved = _wait_state(tmp_path, task.id, (t.SUPERVISING,))
+    assert moved.state == t.SUPERVISING
+    assert moved.attempt == t.RETRY_LIMIT + 1
+    assert len(calls) == t.RETRY_LIMIT + 1  # 首次 + 2 次重试
+    # 状态先落库、回调紧随其后，两者不同步，等一小会儿再看上报是否送达
+    deadline = time.time() + 5
+    while time.time() < deadline and not escalated:
+        time.sleep(0.02)
+    assert escalated == [task.id]
+
+    types = [row["type"] for row in EventStore(tmp_path / "state.db").after("p1", 0)]
+    assert types.count("task.retry_scheduled") == t.RETRY_LIMIT
+    assert "task.escalated" in types
+
+
+def test_retry_recovers_when_failure_is_transient(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """偶发失败重跑一次就成：不必惊动派单人。"""
+    import app.scheduler.dispatcher as dispatcher_module
+
+    results = [_NotSubmitted(), _Submitted()]
+
+    def flaky(*_a: Any, **_k: Any) -> Any:
+        return results.pop(0) if results else _Submitted()
+
+    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
+    monkeypatch.setattr(dispatcher_module.executor, "run_task", flaky)
+
+    project_dir = _project(tmp_path)
+    escalated: list[str] = []
+    dispatcher = _dispatcher(
+        tmp_path,
+        project_dir,
+        retry_delay=0.01,
+        on_escalated=lambda task, reason: escalated.append(task.id),
+    )
+    task = _assigned(tmp_path)
+    dispatcher.dispatch(task)
+
+    moved = _wait_state(tmp_path, task.id, (t.SUBMITTED, t.SUPERVISING))
+    assert moved.state == t.SUBMITTED
+    assert moved.attempt == 2
+    assert escalated == []
 
 
 def test_lock_conflict_blocks_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """另一个运行占着写路径时，当前任务进 blocked，不硬闯。"""
+    """另一个运行占着写路径时，当前任务进 blocked 并走重试，不硬闯。"""
     import app.scheduler.dispatcher as dispatcher_module
 
     monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
     monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
 
     project_dir = _project(tmp_path)
-    dispatcher = _dispatcher(tmp_path, project_dir)
+    dispatcher = _dispatcher(tmp_path, project_dir, retry_delay=0.01)
     PathLocks(tmp_path / "state.db").acquire(
         project_id="p1", paths=["docs/**"], task_id="other", run_id="other-run"
     )
     task = _assigned(tmp_path)
     dispatcher.dispatch(task)
-    import time
 
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
-        assert moved is not None
-        if moved.state == t.BLOCKED:
-            break
-        time.sleep(0.02)
-    moved = TaskStore(tmp_path / "state.db").get("p1", task.id)
-    assert moved is not None
-    assert moved.state == t.BLOCKED
+    moved = _wait_state(tmp_path, task.id, (t.BLOCKED, t.SUPERVISING))
+    assert moved.state in (t.BLOCKED, t.SUPERVISING)
 
 
 def test_manual_trigger_rejects_non_assigned(tmp_path: Path) -> None:

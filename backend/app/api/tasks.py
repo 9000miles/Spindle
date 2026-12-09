@@ -50,6 +50,7 @@ def _task_payload(task) -> dict:
         "summary": task.summary,
         "artifact_paths": list(task.artifact_paths),
         "dispatched_by": task.dispatched_by,
+        "attempt": task.attempt,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
     }

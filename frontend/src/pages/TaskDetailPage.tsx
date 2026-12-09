@@ -249,6 +249,14 @@ export default function TaskDetailPage() {
               <div><span className="label">执行时机</span><span>{MODE_TEXT[task.dispatch_mode] ?? task.dispatch_mode}</span></div>
               <div><span className="label">执行角色</span><span className="mono">{task.assignee_role_id ?? '—'}</span></div>
               <div><span className="label">审查角色</span><span className="mono">{task.reviewer_role_id ?? '—'}</span></div>
+              <div>
+                <span className="label">派单人</span>
+                <span className="mono">{task.dispatched_by === 'commander' ? '总指挥' : task.dispatched_by}</span>
+              </div>
+              <div>
+                <span className="label">尝试次数</span>
+                <span>第 {task.attempt} 次{task.attempt > 1 ? '（失败后自动重试）' : ''}</span>
+              </div>
               <div><span className="label">创建时间</span><span className="mono">{readableTime(task.created_at)}</span></div>
               <div><span className="label">更新时间</span><span className="mono">{readableTime(task.updated_at)}</span></div>
             </div>

@@ -113,6 +113,9 @@ export default function TasksPage() {
                   {task.assignee_role_id ? (
                     <span className="label">{titleById.get(task.assignee_role_id) ?? task.assignee_role_id}</span>
                   ) : null}
+                  {task.attempt > 1 ? (
+                    <span className="label" title="失败后自动重试的次数">第 {task.attempt} 次尝试</span>
+                  ) : null}
                 </div>
                 {RELEASABLE_STATES.includes(task.state) ? (
                   <Button onClick={() => start(task)} disabled={busy === task.id} title="手动放行这个任务">

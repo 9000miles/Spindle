@@ -5,6 +5,11 @@ M2 补上资源统筹屏障：依赖任务全 accepted 才放行（等齐），�
 不做数据库队列轮询；但进程重启后库里残留的 running 任务必须接着干，
 由启动时的 recover() 重新起线程（见 main 的 lifespan）。
 
+失败自愈：运行失败先自动重试 RETRY_LIMIT 次（间隔 RETRY_DELAY_SECONDS），
+仍失败才把任务推进复盘并回调 on_escalated，由编排层通知派单人。
+这条链是「角色自己扛 → 派单人 → 逐级上级」的第一环，所以重试判定用领域层的
+should_retry，不在调度层另算一遍。
+
 取消只改状态、不等线程：Python 线程杀不掉，正在跑的模型调用会自然结束，
 其提交结果因状态已是 cancelled 被丢弃（见 _run 的终态检查）。
 
@@ -25,12 +30,16 @@ from app.domain.task import (
     ASSIGNED,
     BLOCKED,
     CANCELLED,
+    RETRY_DELAY_SECONDS,
+    RETRY_LIMIT,
     REWORK,
     RUNNING,
     SUBMITTED,
+    SUPERVISING,
     TERMINAL,
     Task,
     TaskError,
+    should_retry,
 )
 from app.domain.lesson import normalize_candidate_content
 from app.models import config as model_config
@@ -44,6 +53,8 @@ from app.storage.tasks import TaskStore
 EventSink = Callable[[str, str, str | None, dict], None]
 # 提交后的验收回调：只认领域层 Task，由编排层实现，调度层不反向依赖编排层
 SubmittedHook = Callable[[Task], None]
+# 重试耗尽的回调：交给编排层通知派单人；调度层不知道会话与提示词
+EscalatedHook = Callable[[Task, str], None]
 
 
 class DispatcherError(RuntimeError):
@@ -68,6 +79,9 @@ class TaskDispatcher:
         publish: EventSink,
         lessons: LessonStore | None = None,
         on_submitted: SubmittedHook | None = None,
+        on_escalated: EscalatedHook | None = None,
+        dispatch_port: Any | None = None,
+        retry_delay: float = RETRY_DELAY_SECONDS,
     ) -> None:
         self._tasks = tasks
         self._locks = locks
@@ -78,9 +92,19 @@ class TaskDispatcher:
         self._project_dir = project_dir
         self._publish = publish
         self._on_submitted = on_submitted
+        self._on_escalated = on_escalated
+        # 角色派活端口：由 API 层注入编排层的 TaskPort，调度层不认识它，只往下传
+        self._dispatch_port = dispatch_port
+        self._retry_delay = retry_delay
         self._running: dict[str, str] = {}  # task_id -> run_id
         self._waiting: set[str] = set()  # 被屏障拦住、等齐放行的任务
+        self._timers: dict[str, threading.Timer] = {}  # task_id -> 待触发的重试定时器
+        self._pending_retry: set[str] = set()  # 定时器到点但上一轮还没收尾的任务
         self._guard = threading.Lock()
+
+    def attach_dispatch_port(self, port: Any) -> None:
+        """回填角色派活端口；dispatcher 与 TaskPort 互相持有，只能建好后注入。"""
+        self._dispatch_port = port
 
     def dispatch(self, task: Task) -> bool:
         """按执行时机处理一个已指派任务；返回是否真的起了运行。"""
@@ -152,6 +176,9 @@ class TaskDispatcher:
         )
         with self._guard:
             self._waiting.discard(task_id)
+            pending = self._timers.pop(task_id, None)
+        if pending is not None:
+            pending.cancel()  # 人取消了就别再自动重试
         return moved
 
     def recover(self) -> list[str]:
@@ -159,11 +186,16 @@ class TaskDispatcher:
 
         崩溃/断电时线程随进程一起没了，但库里状态仍是 running。启动时重起线程即可，
         不必把任务判失败：角色本来就没提交过结果，从头再跑一遍是正确语义。
+
+        失败重试的定时器也在内存里，重启后同样丢失：blocked 任务在这里重新走一遍
+        「还能重试就排期、额度用完就上报」，避免重启把上报链悄悄吞掉。
         """
         recovered: list[str] = []
         for task in self._tasks.list(self._project_id, state=RUNNING):
             if self._start(task, load_framework(self._project_dir), resume=True):
                 recovered.append(task.id)
+        for task in self._tasks.list(self._project_id, state=BLOCKED):
+            self._retry_or_escalate(task.id, "进程重启后恢复失败任务")
         return recovered
 
     def release_ready(self) -> None:
@@ -258,6 +290,7 @@ class TaskDispatcher:
                 project_dir=self._project_dir,
                 task=task,
                 role_id=task.assignee_role_id or "",
+                dispatch=self._dispatch_port,
                 on_event=lambda event: self._forward(task.id, run_id, event),
             )
             # 线程杀不掉，取消后模型还会跑完；这时的结果必须丢弃，不能把 cancelled 拉回 submitted/blocked。
@@ -377,11 +410,120 @@ class TaskDispatcher:
         except TaskError:
             pass
         self._publish(self._project_id, "task.blocked", run_id, {"task_id": task.id, "reason": reason})
+        self._retry_or_escalate(task.id, reason)
+
+    def _retry_or_escalate(self, task_id: str, reason: str) -> None:
+        """失败后先自愈：还有重试额度就延时重跑，用完才上报派单人。
+
+        attempt 是已尝试次数，是否还能重试由领域层的 should_retry 判定，
+        这里只负责「回 assigned → 定时 → 起跑」这条确定性流程。
+        """
+        task = self._tasks.get(self._project_id, task_id)
+        if task is None or task.state != BLOCKED:
+            return
+        if not should_retry(task.attempt):
+            self._escalate(task, reason)
+            return
+
+        attempt = task.attempt + 1
+        moved = self._tasks.transition(
+            project_id=self._project_id,
+            task_id=task_id,
+            target=ASSIGNED,
+            actor_type="system",
+            reason=f"运行失败，自动重试（第 {attempt} 次尝试）：{reason}",
+            attempt=attempt,
+        )
+        self._events.append(
+            project_id=self._project_id,
+            type="task.retry_scheduled",
+            task_id=task_id,
+            payload={"attempt": attempt, "delay_seconds": self._retry_delay, "reason": reason},
+        )
+        self._publish(
+            self._project_id, "task.retried", task_id,
+            {"task_id": task_id, "attempt": attempt, "delay_seconds": self._retry_delay},
+        )
+        self._schedule_retry(task_id, self._retry_delay)
+        _ = moved
+
+    def _escalate(self, task: Task, reason: str) -> None:
+        """重试额度用完：推进复盘，并把失败上报给派单人。
+
+        进复盘而不是直接交给派单人，是为了让处理动作必须带四项复盘结论，
+        不能「知道了，再试一次」这种口头决定绕过管理流程。
+        """
+        try:
+            moved = self._tasks.transition(
+                project_id=self._project_id,
+                task_id=task.id,
+                target=SUPERVISING,
+                actor_type="system",
+                reason=f"重试 {RETRY_LIMIT} 次仍失败，上报派单人：{reason}",
+            )
+        except TaskError as exc:
+            self._events.append(
+                project_id=self._project_id,
+                type="task.escalation_failed",
+                task_id=task.id,
+                reason=str(exc),
+            )
+            return
+        self._events.append(
+            project_id=self._project_id,
+            type="task.escalated",
+            task_id=task.id,
+            payload={"dispatched_by": task.dispatched_by, "reason": reason, "attempt": task.attempt},
+        )
+        self._publish(
+            self._project_id, "task.escalated", task.id,
+            {"task_id": task.id, "dispatched_by": task.dispatched_by, "reason": reason},
+        )
+        if self._on_escalated is not None:
+            try:
+                self._on_escalated(moved, reason)
+            except Exception as exc:  # noqa: BLE001 - 通知失败不能回滚已落库的上报
+                self._events.append(
+                    project_id=self._project_id,
+                    type="task.escalation_notify_failed",
+                    task_id=task.id,
+                    reason=str(exc),
+                )
+
+    def _schedule_retry(self, task_id: str, delay: float) -> None:
+        """延后重跑；同一任务只保留一个定时器，避免多次失败叠出多个线程。"""
+        with self._guard:
+            old = self._timers.pop(task_id, None)
+            if old is not None:
+                old.cancel()
+            timer = threading.Timer(delay, self._fire_retry, args=(task_id,))
+            timer.daemon = True
+            self._timers[task_id] = timer
+        timer.start()
+
+    def _fire_retry(self, task_id: str) -> None:
+        with self._guard:
+            self._timers.pop(task_id, None)
+            still_running = task_id in self._running
+            if still_running:
+                # 上一轮线程还没退出（重试间隔很短时会撞上），此刻 _start 会被去重挡掉。
+                # 先记下来，等 _finish 收尾时立刻补跑，不靠再等一个间隔。
+                self._pending_retry.add(task_id)
+                return
+        task = self._tasks.get(self._project_id, task_id)
+        if task is None or task.state != ASSIGNED:
+            return  # 期间被取消或已有人工处理，不再自动跑
+        self._start(task, load_framework(self._project_dir))
 
     def _finish(self, task_id: str) -> None:
         with self._guard:
             self._running.pop(task_id, None)
             self._waiting.discard(task_id)
+            due = task_id in self._pending_retry
+            if due:
+                self._pending_retry.discard(task_id)
+        if due:
+            self._fire_retry(task_id)  # 上一轮已收尾，补跑那个被撞掉的重试
 
 
 def _write_paths(definition: dict) -> list[str]:

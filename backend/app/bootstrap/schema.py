@@ -59,6 +59,26 @@ class Framework:
     def role(self, role_id: str) -> Role | None:
         return next((r for r in self.roles if r.id == role_id), None)
 
+    def descendants(self, role_id: str) -> set[str]:
+        """某个角色子树内的全部 id（不含自己）；派活范围判断靠它。"""
+        children: dict[str | None, list[str]] = {}
+        for role in self.roles:
+            children.setdefault(role.reports_to, []).append(role.id)
+        found: set[str] = set()
+        stack = list(children.get(role_id, []))
+        while stack:
+            current = stack.pop()
+            if current in found:
+                continue
+            found.add(current)
+            stack.extend(children.get(current, []))
+        return found
+
+    def superior_of(self, role_id: str) -> str | None:
+        """上一级；用于失败逐级上报，根节点没有上级。"""
+        role = self.role(role_id)
+        return role.reports_to if role else None
+
 
 def check_framework(project_dir: Path) -> tuple[str, list[str]]:
     """返回 (状态, 错误列表)。调用方据此决定是否进入 bootstrap。"""

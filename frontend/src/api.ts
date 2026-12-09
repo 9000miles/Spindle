@@ -146,6 +146,8 @@ export interface Task {
   artifact_paths: string[]
   /** 派单人：总指挥或角色 id，取消任务时按它通知。 */
   dispatched_by: string
+  /** 已尝试次数，从 1 起；失败自动重试会加一，用完才上报派单人。 */
+  attempt: number
   created_at: string
   updated_at: string
 }

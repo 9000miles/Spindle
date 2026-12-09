@@ -48,18 +48,36 @@ class TaskPort:
     ) -> dict[str, Any]:
         """建任务并当场指派；验收标准、执行与检查角色在这一步定下，之后冻结。
 
-        dispatched_by 是派单人：总指挥自己派就是 "commander"，角色代派就传角色 id，
-        取消任务时按它路由通知。
+        dispatched_by 是派单人：总指挥自己派就是 "commander"，角色代派就传角色 id。
+        角色派活只限自己的子树，跨子树由共同上级来派——这条在编排层强制，
+        不靠提示词自觉。检查角色默认就是派单人，让「结果往上级提交」成为默认行为。
         """
-        roles = {role["id"] for role in self.list_roles()}
+        framework = self._framework()
+        roles = {role.id for role in framework.roles}
         if assignee_role_id not in roles:
             raise TaskPortError(f"角色不存在：{assignee_role_id}")
+
+        dispatcher = (dispatched_by or "commander").strip()
+        if dispatcher != "commander":
+            if dispatcher not in roles:
+                raise TaskPortError(f"派单人不存在：{dispatcher}")
+            if assignee_role_id not in framework.descendants(dispatcher):
+                raise TaskPortError(
+                    f"「{dispatcher}」只能给自己树下的角色派活，{assignee_role_id} 不在其子树内"
+                )
+            reviewer_role_id = reviewer_role_id or dispatcher
+
         # 检查角色必须真实存在且不同于执行角色：自己查自己等于没有验收
         if reviewer_role_id is not None:
             if reviewer_role_id not in roles:
                 raise TaskPortError(f"检查角色不存在：{reviewer_role_id}")
             if reviewer_role_id == assignee_role_id:
                 raise TaskPortError("检查角色不能与执行角色相同")
+            if dispatcher != "commander" and reviewer_role_id not in (
+                {dispatcher} | framework.descendants(dispatcher)
+            ):
+                raise TaskPortError(f"检查角色必须在自己子树内，{reviewer_role_id} 不是")
+
         mode = t.normalize_dispatch_mode(dispatch_mode)
         # 模型偶尔不填派单原文；此时用标题+标准拼一段，保证详情页不空白
         text = str(dispatch_text or "").strip() or f"{title}\n\n验收标准：{acceptance_criteria}"
@@ -71,15 +89,16 @@ class TaskPort:
             reviewer_role_id=reviewer_role_id,
             dispatch_mode=mode,
             dispatch_text=text,
-            dispatched_by=dispatched_by or "commander",
+            dispatched_by=dispatcher,
         )
+        by_role = dispatcher != "commander"
         assigned = self._store.transition(
             project_id=self._dispatcher.project_id,
             task_id=task.id,
             target=t.ASSIGNED,
-            actor_type="commander",
-            actor_id=assignee_role_id,
-            reason="总指挥指派",
+            actor_type="role" if by_role else "commander",
+            actor_id=dispatcher if by_role else assignee_role_id,
+            reason=f"角色 {dispatcher} 指派" if by_role else "总指挥指派",
             assignee_role_id=assignee_role_id,
         )
         self._dispatcher.dispatch(assigned)
@@ -90,6 +109,13 @@ class TaskPort:
             "reviewer_role_id": assigned.reviewer_role_id,
             "dispatch_mode": assigned.dispatch_mode,
         }
+
+    def _framework(self):
+        """读框架；校验不过就明确报错，不退回「随便挑个角色」。"""
+        try:
+            return load_framework(self._project_dir)
+        except FrameworkError as exc:
+            raise TaskPortError(f"框架校验不过：{'；'.join(exc.errors[:3])}") from exc
 
     def list(self, state: str | None = None) -> list[dict[str, Any]]:
         """任务列表；字段收敛到前端实际要显示的几列。"""
