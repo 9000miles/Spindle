@@ -88,14 +88,22 @@ export function MessageStream({
       marks.push({ ...item, ratio: clamp01(offset / scrollHeight) })
     }
     // 当前标记取视口上方三分之一处最近的一条，比「最后一条」更贴近「我正在看这条」。
-    // 刚点过某条时以它为准：最后一条贴不到视口顶部，靠探测会退回到倒数第二条。
+    // 贴底时直接取最新那条：发完消息页面会自动回到底部，最新一条在视口最下方，
+    // 30% 探测会停在上一条，看着像「高亮没跟上新消息」；这条规则也盖住「点了最后一条」。
+    // 留 24px 余量：底部 10px padding 会让 scrollIntoView 停在离 max 十像素处。
     const probe = scrollTop + clientHeight * 0.3
+    const atBottom = scrollTop + clientHeight >= scrollHeight - 24
     let current: string | null = marks[0]?.id ?? null
-    for (const mark of marks) {
-      if (mark.ratio * scrollHeight <= probe) current = mark.id
+    if (atBottom) {
+      current = marks[marks.length - 1]?.id ?? null
+    } else {
+      for (const mark of marks) {
+        if (mark.ratio * scrollHeight <= probe) current = mark.id
+      }
+      // 刚点过某条时以它为准：中间的消息滚到顶部后，30% 探测会落到更下面一条。
+      const pinned = pin.current
+      if (pinned && marks.some((mark) => mark.id === pinned)) current = pinned
     }
-    const pinned = pin.current
-    if (pinned && marks.some((mark) => mark.id === pinned)) current = pinned
     setGeo({ marks, current, height: clientHeight })
   }, [])
 

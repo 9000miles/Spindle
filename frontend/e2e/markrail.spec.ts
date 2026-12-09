@@ -335,3 +335,31 @@ test('贴底标记的预览不超出视口', async ({ page }) => {
     expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1)
   }
 })
+
+test('先点标记跳到中间，再发消息，对话和高亮都自动回到底部', async ({ page }) => {
+  test.setTimeout(240_000)
+  await open(page)
+
+  // 回归点：跳走之后发消息，页面自动滚回底部，但高亮还钉在刚才点的那条上。
+  await clickMark(page, 5)
+  await expect.poll(async () => page.locator('.mark').evaluateAll((els) =>
+    els.findIndex((el) => el.classList.contains('active'))), { timeout: 5000 }).toBe(5)
+
+  const stamp = `巡检回底-${Date.now()}`
+  await page.getByRole('textbox', { name: '发消息' }).fill(`${stamp}：只回一句话`)
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+
+  // 我发的那条落地 → 对话在底部、高亮是最后一条。
+  const mine = page.locator(`.msg-user:has-text("${stamp}")`)
+  await expect(mine).toBeVisible({ timeout: 30000 })
+  await expect.poll(async () => {
+    const count = await page.locator('.mark').count()
+    return page.locator('.mark').evaluateAll(
+      (els, n) => els.findIndex((el) => el.classList.contains('active')) === n - 1,
+      count,
+    )
+  }, { timeout: 20000 }).toBe(true)
+
+  const near = await page.locator('.stream').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+  expect(near).toBeLessThan(30)
+})
