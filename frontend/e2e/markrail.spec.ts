@@ -89,6 +89,32 @@ test('点击标记跳到对应消息，并把它顶到消息窗最上面', async
   expect(box!.y - stream!.y).toBeLessThan(40)
 })
 
+test('点最后一条标记，当前高亮就是最后一条，不退回到倒数第二条', async ({ page }) => {
+  await open(page)
+  const count = await page.locator('.mark').count()
+  await clickMark(page, count - 1)
+
+  // 回归点：最后一条顶不到视口顶部，滚动到底后「视口上三分之一」探测会落在倒数第二条上。
+  await expect.poll(async () => page.locator('.mark').evaluateAll((els) =>
+    els.findIndex((el) => el.classList.contains('active'))), { timeout: 5000 }).toBe(count - 1)
+  // 滚动到底了，最后一条真的在视口里。
+  const last = await page.locator('.msg-user[id]').nth(count - 1).boundingBox()
+  const stream = await page.locator('.stream').boundingBox()
+  expect(last!.y).toBeLessThan(stream!.y + stream!.height)
+  // 鼠标离开轨道后，钉子还留着（不靠 hover 维持）。
+  await page.mouse.move(10, 10)
+  await expect(page.locator('.markrail-peek')).toBeHidden({ timeout: 5000 })
+  await expect.poll(async () => page.locator('.mark').evaluateAll((els) =>
+    els.findIndex((el) => el.classList.contains('active'))), { timeout: 5000 }).toBe(count - 1)
+
+  // 人自己滚一下，钉子交还视口探测：当前标记不再死守最后一条。
+  await page.locator('.stream').evaluate((el) => { el.scrollTop = 0 })
+  await page.mouse.move(10, 10)
+  await page.locator('.stream').dispatchEvent('wheel', { deltaY: -100 })
+  await expect.poll(async () => page.locator('.mark').evaluateAll((els) =>
+    els.findIndex((el) => el.classList.contains('active'))), { timeout: 5000 }).toBe(0)
+})
+
 test('鼠标停在标记上，高亮行就是鼠标下那一条', async ({ page }) => {
   await open(page)
   const count = await page.locator('.mark').count()

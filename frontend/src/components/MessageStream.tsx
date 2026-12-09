@@ -62,6 +62,9 @@ export function MessageStream({
   /** 预览窗里鼠标指着的那行；点它跳过去。和「轨道上最近的那条」分开，避免互相打架。 */
   const [hoverRow, setHoverRow] = useState<string | null>(null)
   const frame = useRef(0)
+  /** 刚跳过去的那条：跳转后它就是「我正在看这条」，直到人自己滚动才交还给视口探测。 */
+  const pin = useRef<string | null>(null)
+  const pinnedLen = useRef(0)
 
   /** 按 DOM 真实位置量出每条消息在内容里的比例；轨道坐标与预览窗共用它。 */
   const measure = useCallback(() => {
@@ -83,11 +86,14 @@ export function MessageStream({
       marks.push({ ...item, ratio: clamp01(offset / scrollHeight) })
     }
     // 当前标记取视口上方三分之一处最近的一条，比「最后一条」更贴近「我正在看这条」。
+    // 刚点过某条时以它为准：最后一条贴不到视口顶部，靠探测会退回到倒数第二条。
     const probe = scrollTop + clientHeight * 0.3
     let current: string | null = marks[0]?.id ?? null
     for (const mark of marks) {
       if (mark.ratio * scrollHeight <= probe) current = mark.id
     }
+    const pinned = pin.current
+    if (pinned && marks.some((mark) => mark.id === pinned)) current = pinned
     setGeo({ marks, current, height: clientHeight })
   }, [])
 
@@ -104,6 +110,15 @@ export function MessageStream({
     const stream = streamRef.current
     if (!stream) return
     stream.addEventListener('scroll', schedule, { passive: true })
+    // 人自己滚（滚轮/触摸）就放弃跳转钉住的那条，交还视口探测；立刻重算一次，
+    // 否则要等下一次滚动事件才更新高亮。不用 scroll 事件判断，否则 jump 自己的平滑滚动也会清掉钉子。
+    const unpin = () => {
+      if (!pin.current) return
+      pin.current = null
+      schedule()
+    }
+    stream.addEventListener('wheel', unpin, { passive: true })
+    stream.addEventListener('touchstart', unpin, { passive: true })
     // 展开/收起「思考」「过程」会改变内容高度，标记不重算就会漂移；toggle 不冒泡，用捕获接。
     stream.addEventListener('toggle', schedule, true)
     // 窗口变窄会让文字重新折行、内容整体变高，标记也要跟着重排。
@@ -112,6 +127,8 @@ export function MessageStream({
     observer.observe(stream)
     return () => {
       stream.removeEventListener('scroll', schedule)
+      stream.removeEventListener('wheel', unpin)
+      stream.removeEventListener('touchstart', unpin)
       stream.removeEventListener('toggle', schedule, true)
       window.removeEventListener('resize', schedule)
       observer.disconnect()
@@ -121,8 +138,13 @@ export function MessageStream({
   }, [schedule])
 
   useEffect(() => {
+    // 来了新消息就交还视口探测：人已经被带到新内容上，当前标记不该还停在刚才点的那条。
+    if (mine.length !== pinnedLen.current) {
+      pinnedLen.current = mine.length
+      pin.current = null
+    }
     schedule()
-  }, [schedule, messages, live.text, live.thinking, live.tools.length, running, loading])
+  }, [schedule, mine.length, messages, live.text, live.thinking, live.tools.length, running, loading])
 
   // 跳过去时把那条消息顶到视口最上面，而不是居中：顶部有固定起点，
   // 眼睛不用重新找，也能立刻看出「就是这一条」。
@@ -131,6 +153,7 @@ export function MessageStream({
     const el = rows.current.get(id)
     if (!stream || !el) return
     const top = stream.scrollTop + el.getBoundingClientRect().top - stream.getBoundingClientRect().top
+    pin.current = id
     stream.scrollTo({ top: Math.max(0, top - 6), behavior: 'smooth' })
   }
   const peekMark = geo.marks.find((mark) => mark.id === peek?.id) ?? null
