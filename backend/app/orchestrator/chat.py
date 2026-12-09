@@ -153,6 +153,7 @@ class ChatService:
                     role_id=role_id,
                     messages=messages,
                     directive=decision.directive,
+                    tasks=self._tasks,
                     on_event=on_event,
                 )
             else:
@@ -248,6 +249,7 @@ class ChatService:
                 role_id=role_id,
                 messages=messages,
                 directive=decision.directives.get(role_id, ""),
+                tasks=self._tasks,
                 on_event=None,  # 群聊不流式拼接正文，逐条落消息更清晰
             )
             message = self._store.add_message(

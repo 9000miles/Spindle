@@ -263,7 +263,7 @@ function TasksPanel({
                     <StatusDot status={task.state} />
                   </span>
                   <span className="task-meta mono">
-                    {task.id} · {task.assignee_role_id ?? '未指派'}
+                    {task.assignee_role_id ?? '未指派'}
                   </span>
                 </button>
               ))}

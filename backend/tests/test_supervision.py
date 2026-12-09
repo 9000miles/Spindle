@@ -164,6 +164,36 @@ def test_draft_uses_patchable_runtime(tmp_path: Path, monkeypatch: pytest.Monkey
     assert draft["decision"] == DECIDE_REWORK
 
 
+def test_draft_uses_dispatcher_identity_and_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """草案由派单人视角生成：身份传进去，且用派单人自己的模型解析。"""
+    from dataclasses import replace
+
+    import app.models.config as model_config
+
+    project_dir = _project(tmp_path)
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(
+        model_config, "resolve",
+        lambda home, project_model=None, role_model=None: (
+            seen.update(role_model=role_model) or object()
+        ),
+    )
+    monkeypatch.setattr(
+        supervision_runtime, "draft_review",
+        lambda model, **kw: (seen.update(dispatcher=kw.get("dispatcher")) or {}),
+    )
+    service = _service(tmp_path, project_dir)
+    task = replace(_supervising_task(tmp_path), dispatched_by="writer")
+
+    service.draft(task)
+
+    # writer 角色的 title 与 model 都被用于复盘草案
+    assert seen["dispatcher"] == "文档工程师"  # ORGANIZATION_YAML 里 writer 的 title
+    assert seen["role_model"] == "inherit"  # WRITER_ROLE 未写 model，回落 inherit
+
+
 def test_supervision_review_validates_decision() -> None:
     """领域模型拒绝未知决定。"""
     with pytest.raises(Exception):

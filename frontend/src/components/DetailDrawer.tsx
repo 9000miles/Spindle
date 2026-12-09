@@ -53,9 +53,10 @@ export function TaskDrawer({
 }
 
 const DISPATCH_TEXT: Record<string, string> = {
-  now: '马上干',
-  piggyback: '捎带干',
+  now: '插队',
+  piggyback: '捎带',
   queued: '排队',
+  remember: '记着',
 }
 
 export function RoleDrawer({

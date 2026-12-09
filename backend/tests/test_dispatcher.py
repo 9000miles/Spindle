@@ -88,14 +88,58 @@ class _NotSubmitted:
 
 
 def test_deferred_task_does_not_start(tmp_path: Path) -> None:
-    """捎带干/排队不立刻起线程，只记一条 deferred 事件。"""
+    """记着不自动开工，只留一条 deferred 事件等放行。"""
     project_dir = _project(tmp_path)
     dispatcher = _dispatcher(tmp_path, project_dir)
-    for mode in (t.DISPATCH_PIGGYBACK, t.DISPATCH_QUEUED):
-        task = _assigned(tmp_path, mode=mode)
-        assert dispatcher.dispatch(task) is False
-        assert dispatcher.current_runs() == {}
-        assert task.state == t.ASSIGNED
+    task = _assigned(tmp_path, mode=t.DISPATCH_REMEMBER)
+    assert dispatcher.dispatch(task) is False
+    assert dispatcher.current_runs() == {}
+    assert task.state == t.ASSIGNED
+    events = EventStore(tmp_path / "state.db").after("p1", 0)
+    assert any(e["type"] == "task.deferred" and e["task_id"] == task.id for e in events)
+
+
+def test_same_role_serial_queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """同角色串行：第二条任务入队，第一条收尾后自动接上（含插队排队首）。"""
+    import app.scheduler.dispatcher as dm
+
+    import threading
+
+    monkeypatch.setattr(dm.model_config, "resolve", lambda *a, **k: object())
+    started: list[str] = []
+    release_first = threading.Event()
+
+    def fake_run(model, *, task, **kwargs):
+        started.append(task.id)
+        if len(started) == 1:
+            release_first.wait(5)  # 让第一条停住，才能观察后面的排队
+        return _Submitted()
+
+    monkeypatch.setattr(dm.executor, "run_task", fake_run)
+    project_dir = _project(tmp_path)
+    dispatcher = _dispatcher(tmp_path, project_dir)
+
+    first = _assigned(tmp_path, mode=t.DISPATCH_NOW)
+    assert dispatcher.dispatch(first) is True
+
+    second = _assigned(tmp_path, mode=t.DISPATCH_QUEUED)
+    third = _assigned(tmp_path, mode=t.DISPATCH_NOW)  # 插队：应排在 second 前面
+    assert dispatcher.dispatch(second) is False
+    assert dispatcher.dispatch(third) is False
+    assert set(dispatcher.current_runs()) == {first.id}
+
+    release_first.set()  # 放第一条收尾，队列自动接上
+    deadline = time.time() + 8
+    while time.time() < deadline:
+        if len(started) >= 3:
+            break
+        time.sleep(0.02)
+    assert started[:3] == [first.id, third.id, second.id]  # 插队跑到排队前面
+    # 队列链路是异步的，第三个可能被接起，等到全部空闲再断言
+    deadline = time.time() + 5
+    while time.time() < deadline and dispatcher.current_runs():
+        time.sleep(0.02)
+    assert dispatcher.current_runs() == {}
 
 
 def test_now_task_runs_and_submits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

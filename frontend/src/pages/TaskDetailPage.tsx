@@ -7,9 +7,10 @@ import { useEffect, useState } from 'react'
 import './tasks.css'
 
 const MODE_TEXT: Record<string, string> = {
-  now: '马上干',
-  piggyback: '捎带干',
+  now: '插队',
+  piggyback: '捎带',
   queued: '排队',
+  remember: '记着',
 }
 
 const DECISIONS: { value: SupervisionDraft['decision']; label: string }[] = [
@@ -371,7 +372,7 @@ export default function TaskDetailPage() {
                       <Button onClick={draftSupervision} disabled={busy}>
                         {busy ? '生成中…' : '生成复盘草案'}
                       </Button>
-                      <span className="label">由总指挥按四项出初稿，你可编辑后决定</span>
+                      <span className="label">由派单人出初稿（四项可选、结论必填），你可编辑后决定</span>
                     </div>
                   ) : (
                     <div className="supervision-form">

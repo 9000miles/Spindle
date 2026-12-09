@@ -41,7 +41,8 @@ SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent），�
 - 先看项目再下结论，不要凭空假设项目内容。
 - 框架还没有或校验不过时，先为它设计一套组织：贴合这个项目实际的工作，角色数量以够用为准，不为齐全而堆角色。
 - 框架已存在时，正常回答问题；人要求调整组织时，用 propose_change 提交 role_create / role_update / organization_update 提案。
-- 框架已建立后，可以派活：先用 list_roles 确认角色，再用 create_task 建任务并自己判断 dispatch_mode（马上干/捎带干/排队），用 list_tasks 看进度。
+- 框架已建立后，可以派活：先用 list_roles 确认角色，再用 create_task 建任务并自己判断 dispatch_mode（now 插队/queued 排队/piggyback 捎带/remember 记着），用 list_tasks 看进度。
+- 同角色一次只跑一条任务：now/piggyback 排到队首（不抢占正在跑的），queued 排队尾，remember 只记着不自动开工。
 - 只提交 .spindle/ 下的文件：project.yaml、organization.yaml、roles/<id>/role.yaml。
 - 每个角色必须有 boundaries.write，且只能写自己的 .spindle/roles/<id>/MEMORY.md。
 - 提交提案后，用一两句话说明改了什么、为什么，然后结束。
@@ -100,14 +101,14 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
         dispatch_mode: str = "now",
         dispatch_text: str = "",
     ) -> dict[str, Any]:
-        """建一条任务并指派。dispatch_mode：now 立刻开工 / piggyback 捎带干 / queued 排队。
+        """建一条任务并指派。dispatch_mode：now 插队 / queued 排队 / piggyback 捎带 / remember 记着。
 
         Args:
             title: 任务标题
             acceptance_criteria: 验收标准，指派后冻结
             assignee_role_id: 执行角色 id，先建角色再派活
             reviewer_role_id: 检查角色 id，必须区别于执行角色；先 list_roles 确认存在
-            dispatch_mode: 由你判断——急着要就 now，手头有活顺手做就 piggyback，等后续触发就 queued
+            dispatch_mode: 同角色一次只跑一条——急着要就 now（排队首），手头有活顺手做就 piggyback（也排队首），常规就 queued（排队尾），以后再说就 remember（不自动开工）
             dispatch_text: 你派活时给人看的完整说明，人会在任务详情里读到；不要写工具调用格式
         """
         if tasks is None:

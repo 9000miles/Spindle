@@ -60,17 +60,22 @@ DISPATCH_SECTION = """
 你是 {title} 这个岗位的负责人，可以给自己树下的角色派活（{subordinates}）：
 先 list_my_team 确认有哪些人，再用 create_task 建任务并指派。
 验收标准要写清怎么算干完；检查角色默认就是你自己，除非你指定树内另一个人。
+同角色一次只跑一条：dispatch_mode 用 now 插队（排队首）、queued 排队（排队尾）、piggyback 捎带（顺手做、也排队首）、remember 记着（不自动开工）。
 只给自己树下的人派活，跨团队的需求要交给共同上级。
 """
 
-# 角色独立对话的提示词：不带任务上下文与提交工具，只让角色以自己的身份聊天。
+# 角色独立对话的提示词：以自己的身份聊天，能看自己任务、按要求改，但不替总指挥派活。
 DIALOG_PROMPT = """你是 {title}（角色 id：{role_id}），在项目「{project_name}」里与人对话。
 以这个角色的身份、口吻和职责回答问题；你不是总指挥，也不要替总指挥派活。
-对话中你只能读项目文件，不能写任何文件——要改框架或派任务，请说明应由总指挥处理。
+对话中你只能读项目文件，不能写任何文件——要改框架，请说明应由总指挥处理。
 
 ## 你的职责
 {mission}
 {memory}
+## 任务工具
+你可以用 list_my_tasks 看自己（和你下属）的任务清单，回答人关于进度的问题。
+如果人要求调整某条任务的要求（验收标准、派活说明）或让它马上做，用 revise_task，
+并写明 reason。人和上级（含总指挥）都有权改，运行中也能改，改了下一轮生效。
 ## 总指挥本轮指示
 总指挥已看过这轮对话，给你的指示如下。按它组织你的回答，但不要复述指示本身，也不要说"总指挥让我"：
 {directive}"""
@@ -187,7 +192,7 @@ def _team_tools(
             title: 任务标题
             acceptance_criteria: 验收标准，指派后冻结
             assignee_role_id: 执行角色，必须在你树下（先 list_my_team）
-            dispatch_mode: now 立刻开工 / piggyback 捎带干 / queued 排队
+            dispatch_mode: now 插队 / queued 排队 / piggyback 捎带 / remember 记着（同角色一次只跑一条）
             dispatch_text: 给人看的派活说明
         """
         clean_title = str(title or "").strip()
@@ -264,6 +269,53 @@ def build_dialog_prompt(*, project_dir: Path, role_id: str, directive: str = "")
     )
 
 
+def _dialog_tools(tasks: Any, role_id: str) -> list[BaseTool]:
+    """角色对话的任务工具：看自己/子树任务、改任务要求；tasks 为空时不挂。"""
+
+    @tool("list_my_tasks")
+    def list_my_tasks() -> list[dict[str, Any]]:
+        """列出你和你下属的任务（标题、状态、执行时机、验收标准、派活说明、结果摘要）。"""
+        if tasks is None:
+            return []
+        return tasks.list_for_role(role_id)
+
+    @tool("revise_task")
+    def revise_task(
+        task_id: str,
+        reason: str,
+        acceptance_criteria: str | None = None,
+        dispatch_text: str | None = None,
+        immediate: bool = False,
+    ) -> dict[str, Any]:
+        """改一条任务的要求；人和上级（含总指挥）都能改，运行中也能改，下一轮生效。
+
+        Args:
+            task_id: 要改的任务 id，先用 list_my_tasks 找到
+            reason: 为什么改，必填，留审计痕迹
+            acceptance_criteria: 新的验收标准，不填就不改
+            dispatch_text: 新的派活说明，不填就不改
+            immediate: 是否调成立即执行（插到该角色队首、不打断正在跑的）
+        """
+        if tasks is None:
+            return {"error": "框架尚未建立，没有任务可改"}
+        if not str(reason or "").strip():
+            return {"error": "必须写明 reason：为什么改这条任务"}
+        try:
+            return tasks.revise(
+                task_id=task_id,
+                actor_type="role",
+                actor_id=role_id,
+                acceptance_criteria=acceptance_criteria,
+                dispatch_text=dispatch_text,
+                immediate=immediate,
+                reason=str(reason).strip(),
+            )
+        except Exception as exc:  # noqa: BLE001 - 编排层错误原样回给模型，让它改参数
+            return {"error": str(exc)}
+
+    return [list_my_tasks, revise_task]
+
+
 def run_dialog(
     model: ResolvedModel | BaseChatModel,
     *,
@@ -271,9 +323,10 @@ def run_dialog(
     role_id: str,
     messages: Sequence[BaseMessage],
     directive: str = "",
+    tasks: Any | None = None,
     on_event: EventSink | None = None,
 ) -> str:
-    """跑一轮角色对话：只读人格，不挂任务工具；按总指挥本轮指示组织回答。"""
+    """跑一轮角色对话：只读人格 + 任务查看/改要求工具；按总指挥指示组织回答。"""
     from app.runtime.agent import run
 
     result = run(
@@ -283,6 +336,7 @@ def run_dialog(
             project_dir=project_dir, role_id=role_id, directive=directive
         ),
         messages=messages,
+        tools=_dialog_tools(tasks, role_id),
         on_event=on_event,
     )
     return result.final_text

@@ -52,11 +52,16 @@ NEEDS_SUPERVISION = frozenset({REWORK, ASSIGNED, ESCALATED})
 RETRY_LIMIT = 2
 RETRY_DELAY_SECONDS = 30.0
 
-# 执行时机：总指挥派活时自己判断，而不是一律指派即开工
-DISPATCH_NOW = "now"  # 立刻开工
-DISPATCH_PIGGYBACK = "piggyback"  # 捎带干：不立刻开工，等手头这批告一段落
-DISPATCH_QUEUED = "queued"  # 排队：等显式触发或后续调度
-DISPATCH_MODES = frozenset({DISPATCH_NOW, DISPATCH_PIGGYBACK, DISPATCH_QUEUED})
+# 执行时机：派单人判断这条任务什么时候做。同角色串行，下面的档位只决定入队位置。
+# 插队与捎带都排到队首（不抢占正在跑的那条），区别是捎带表示与前一条相关、顺手做；
+# 排队排到队尾；记着不进运行队列，留在清单里等人或上级放行。
+DISPATCH_NOW = "now"  # 插队：排到该角色队首，当前任务跑完立刻做
+DISPATCH_PIGGYBACK = "piggyback"  # 捎带：也排队首，表示与当前任务相关、顺手做
+DISPATCH_QUEUED = "queued"  # 排队：排到该角色队尾，按先后自动接上
+DISPATCH_REMEMBER = "remember"  # 记着：不自动开工，留在任务清单里等放行
+DISPATCH_MODES = frozenset(
+    {DISPATCH_NOW, DISPATCH_PIGGYBACK, DISPATCH_QUEUED, DISPATCH_REMEMBER}
+)
 
 TITLE_LIMIT = 200
 CRITERIA_LIMIT = 8000
@@ -109,7 +114,7 @@ def check_transition(source: str, target: str) -> None:
 
 
 def normalize_dispatch_mode(mode: str | None) -> str:
-    """派活方式必须三选一；缺省按「立刻开工」，非法值报错而不是静默当排队。"""
+    """派活方式必须四选一；缺省按「插队」，非法值报错而不是静默当排队。"""
     if mode is None or str(mode).strip() == "":
         return DISPATCH_NOW
     value = str(mode).strip()
@@ -167,6 +172,7 @@ __all__ = [
     "DISPATCH_NOW",
     "DISPATCH_PIGGYBACK",
     "DISPATCH_QUEUED",
+    "DISPATCH_REMEMBER",
     "ESCALATED",
     "NEEDS_SUPERVISION",
     "REVIEWING",

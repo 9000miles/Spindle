@@ -10,7 +10,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from app.bootstrap.schema import load_framework
 from app.domain import task as t
+from app.domain.chat import SESSION_COMMANDER
 from app.domain.supervision import (
     SupervisionError,
     SupervisionReview,
@@ -52,11 +54,24 @@ class SupervisionService:
         self._on_decided = on_decided
 
     def draft(self, task: t.Task) -> dict[str, Any]:
-        """总指挥出四项草案；只有 supervising 状态才能复盘。"""
+        """派单人出复盘草案；只有 supervising 状态才能复盘。
+
+        派单人是总指挥时用项目模型，是某个角色时用该角色自己的模型——复盘责任链
+        与执行链对齐，不能让总指挥替别人反思。
+        """
         self._require_supervising(task)
+        dispatcher = task.dispatched_by or SESSION_COMMANDER
+        role_model: Any = None
+        dispatcher_title = "总指挥"
+        if dispatcher != SESSION_COMMANDER:
+            role = load_framework(self._project_dir).role(dispatcher)
+            if role is not None:
+                dispatcher_title = role.title
+                role_model = role.definition.get("model") or "inherit"
         resolved = model_config.resolve(
             self._home,
             project_model=model_config.read_project_model_field(self._project_dir),
+            role_model=role_model,
         )
         review = self._reviews.get(self._project_id, task.id) or {}
         return supervision_runtime.draft_review(
@@ -65,6 +80,7 @@ class SupervisionService:
             criteria=task.acceptance_criteria,
             issues="、".join(review.get("issues") or []) or review.get("summary") or "",
             summary=task.summary,
+            dispatcher=dispatcher_title,
         )
 
     def confirm(

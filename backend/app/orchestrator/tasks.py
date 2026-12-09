@@ -120,18 +120,65 @@ class TaskPort:
     def list(self, state: str | None = None) -> list[dict[str, Any]]:
         """任务列表；字段收敛到前端实际要显示的几列。"""
         items = self._store.list(self._dispatcher.project_id, state=state)
-        return [
-            {
-                "id": item.id,
-                "title": item.title,
-                "state": item.state,
-                "assignee_role_id": item.assignee_role_id,
-                "dispatch_mode": item.dispatch_mode,
-                "summary": item.summary,
-                "created_at": item.created_at,
-            }
-            for item in items
-        ]
+        return [self._item(item) for item in items]
+
+    def list_for_role(self, role_id: str, state: str | None = None) -> list[dict[str, Any]]:
+        """角色看自己/子树任务：只看 assignee 在自己子树内的，不泄漏别人的。"""
+        framework = self._framework()
+        scope = {role_id} | framework.descendants(role_id)
+        items = self._store.list(self._dispatcher.project_id, state=state)
+        return [self._item(item) for item in items if item.assignee_role_id in scope]
+
+    @staticmethod
+    def _item(item) -> dict[str, Any]:
+        """列表项的统一形状，list 与 list_for_role 共用。"""
+        return {
+            "id": item.id,
+            "title": item.title,
+            "state": item.state,
+            "assignee_role_id": item.assignee_role_id,
+            "dispatch_mode": item.dispatch_mode,
+            "acceptance_criteria": item.acceptance_criteria,
+            "dispatch_text": item.dispatch_text,
+            "summary": item.summary,
+            "created_at": item.created_at,
+        }
+
+    def revise(
+        self,
+        *,
+        task_id: str,
+        actor_type: str,
+        actor_id: str | None = None,
+        acceptance_criteria: str | None = None,
+        dispatch_text: str | None = None,
+        dispatch_mode: str | None = None,
+        immediate: bool = False,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """改任务要求；immediate 时再把任务调成立即执行（插队首、不抢占）。"""
+        if immediate and dispatch_mode is None:
+            dispatch_mode = t.DISPATCH_NOW
+        updated = self._store.revise(
+            project_id=self._dispatcher.project_id,
+            task_id=task_id,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            acceptance_criteria=acceptance_criteria,
+            dispatch_text=dispatch_text,
+            dispatch_mode=dispatch_mode,
+            reason=reason,
+        )
+        started = False
+        if immediate and updated.state == t.ASSIGNED:
+            started = self._dispatcher.promote(task_id)
+        return {
+            "id": updated.id,
+            "state": updated.state,
+            "dispatch_mode": updated.dispatch_mode,
+            "acceptance_criteria": updated.acceptance_criteria,
+            "immediate_started": started,
+        }
 
 
 __all__ = ["TaskPort", "TaskPortError"]

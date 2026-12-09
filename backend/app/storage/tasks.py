@@ -16,6 +16,7 @@ from app.core.db import init_db
 from app.domain.task import (
     NEEDS_SUPERVISION,
     SUPERVISING,
+    TERMINAL,
     Task,
     TaskError,
     check_transition,
@@ -123,6 +124,67 @@ class TaskStore:
         finally:
             conn.close()
         return [_row_to_task(row) for row in rows]
+
+    def revise(
+        self,
+        *,
+        project_id: str,
+        task_id: str,
+        actor_type: str,
+        actor_id: str | None = None,
+        acceptance_criteria: str | None = None,
+        dispatch_text: str | None = None,
+        dispatch_mode: str | None = None,
+        reason: str = "",
+    ) -> Task:
+        """改任务要求（验收标准 / 派活说明 / 执行时机），不改状态、不迁移。
+
+        运行中也能改：运行线程每轮从库里重读任务，下一轮自然用上新要求。
+        终态任务不接受改要求，否则事件流会前后矛盾。权限由上层编排判断。
+        """
+        task = self.get(project_id, task_id)
+        if task is None:
+            raise TaskError(f"任务不存在：{task_id}")
+        if task.state in TERMINAL:
+            raise TaskError(f"任务已结束（{task.state}），不能改要求")
+        stamp = now_iso()
+        sets = ["updated_at = ?"]
+        values: list[Any] = [stamp]
+        changed: list[str] = []
+        if acceptance_criteria is not None:
+            sets.append("acceptance_criteria = ?")
+            values.append(normalize_criteria(acceptance_criteria))
+            changed.append("acceptance_criteria")
+        if dispatch_text is not None:
+            sets.append("dispatch_text = ?")
+            values.append(str(dispatch_text))
+            changed.append("dispatch_text")
+        if dispatch_mode is not None:
+            sets.append("dispatch_mode = ?")
+            values.append(normalize_dispatch_mode(dispatch_mode))
+            changed.append("dispatch_mode")
+        conn = init_db(self._db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            values.extend([project_id, task_id])
+            conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE project_id = ? AND id = ?", values)
+            conn.execute(
+                """INSERT INTO events
+                   (project_id, task_id, type, actor_type, actor_id, reason, payload, created_at)
+                   VALUES (?, ?, 'task.revised', ?, ?, ?, ?, ?)""",
+                (
+                    project_id, task_id, actor_type, actor_id, reason or "改任务要求",
+                    json.dumps({"fields": changed, "dispatch_mode": dispatch_mode}, ensure_ascii=False),
+                    stamp,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        updated = self.get(project_id, task_id)
+        if updated is None:  # pragma: no cover - 刚改完必然存在
+            raise TaskError("任务改要求后消失")
+        return updated
 
     def transition(
         self,

@@ -21,30 +21,31 @@ from __future__ import annotations
 
 import threading
 import uuid
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
 from app.bootstrap.schema import Framework, FrameworkError, load_framework
 from app.domain.task import (
     DISPATCH_NOW,
+    DISPATCH_PIGGYBACK,
+    DISPATCH_REMEMBER,
     ASSIGNED,
     BLOCKED,
     CANCELLED,
     RETRY_DELAY_SECONDS,
-    RETRY_LIMIT,
     REWORK,
     RUNNING,
     SUBMITTED,
-    SUPERVISING,
     TERMINAL,
     Task,
     TaskError,
-    should_retry,
 )
 from app.domain.lesson import normalize_candidate_content
 from app.models import config as model_config
 from app.models.config import ResolvedModel
 from app.runtime import executor
+from app.scheduler.retry import RetryMixin
 from app.storage.events import EventStore
 from app.storage.lessons import LessonStore
 from app.storage.locks import LockError, LockTimeout, PathLocks
@@ -61,7 +62,7 @@ class DispatcherError(RuntimeError):
     """调度相关的用户可见错误。"""
 
 
-class TaskDispatcher:
+class TaskDispatcher(RetryMixin):
     """任务调度：指派即起后台线程，写冲突排队，排队任务等人触发。
 
     只依赖领域层与存储层，不碰 Web 框架、不碰提示词、不碰模型客户端。
@@ -97,6 +98,8 @@ class TaskDispatcher:
         self._dispatch_port = dispatch_port
         self._retry_delay = retry_delay
         self._running: dict[str, str] = {}  # task_id -> run_id
+        self._role_running: dict[str, str] = {}  # role_id -> task_id，同角色串行：只跑一条
+        self._queues: dict[str, deque[str]] = {}  # role_id -> 待跑 task_id 队列
         self._waiting: set[str] = set()  # 被屏障拦住、等齐放行的任务
         self._timers: dict[str, threading.Timer] = {}  # task_id -> 待触发的重试定时器
         self._pending_retry: set[str] = set()  # 定时器到点但上一轮还没收尾的任务
@@ -107,29 +110,53 @@ class TaskDispatcher:
         self._dispatch_port = port
 
     def dispatch(self, task: Task) -> bool:
-        """按执行时机处理一个已指派任务；返回是否真的起了运行。"""
+        """按执行时机把已指派任务放进该角色的队列；返回是否立刻起了运行。
+
+        同角色串行：一个角色同时只跑一条，其余按 mode 入队，当前任务收尾后自动接上。
+        now/piggyback 排队首（插队，但不抢占正在跑的那条），queued 排队尾，
+        remember 只记事件不入队，等人或上级放行。
+        """
         framework = load_framework(self._project_dir)
         role = framework.role(task.assignee_role_id or "")
         if role is None:
             raise DispatcherError(f"指派的角色不存在：{task.assignee_role_id}")
-        if task.dispatch_mode != DISPATCH_NOW:
+        if task.dispatch_mode == DISPATCH_REMEMBER:
             self._events.append(
                 project_id=self._project_id,
                 type="task.deferred",
                 task_id=task.id,
-                reason=f"执行时机为 {task.dispatch_mode}，不立刻开工",
+                reason="执行时机为记着，不自动开工",
             )
             return False
-        return self._start(task, framework)
+        return self._start(task, framework, head=task.dispatch_mode in (DISPATCH_NOW, DISPATCH_PIGGYBACK))
 
     def start_queued(self, task_id: str) -> bool:
-        """人显式触发一个排队/捎带任务；已指派才允许起。"""
+        """人显式触发一个排队/捎带/记着的任务；已指派才允许起。"""
         task = self._tasks.get(self._project_id, task_id)
         if task is None:
             raise DispatcherError(f"任务不存在：{task_id}")
         if task.state != ASSIGNED:
             raise DispatcherError(f"只有已指派任务能触发，当前是 {task.state}")
-        return self._start(task, load_framework(self._project_dir))
+        framework = load_framework(self._project_dir)
+        self._dequeue(task)
+        return self._start(task, framework, force=True)
+
+    def promote(self, task_id: str) -> bool:
+        """把记着/排队的任务调整为立即执行：插到该角色队首，当前跑完立刻做。
+
+        与 start_queued 的 force 抢占不同，这里尊重同角色串行——正在跑的那条不打断，
+        否则会白烧一次模型调用。已在运行则无需处理。
+        """
+        task = self._tasks.get(self._project_id, task_id)
+        if task is None:
+            raise DispatcherError(f"任务不存在：{task_id}")
+        if task.state == RUNNING:
+            return False  # 已经在跑，没什么可提升的
+        if task.state != ASSIGNED:
+            raise DispatcherError(f"只有已指派任务能调整为立即执行，当前是 {task.state}")
+        framework = load_framework(self._project_dir)
+        self._dequeue(task)  # 先从队尾/原位置摘掉，再插队首
+        return self._start(task, framework, head=True)
 
     @property
     def project_id(self) -> str:
@@ -174,8 +201,14 @@ class TaskDispatcher:
             self._project_id, "task.cancelled", task_id,
             {"task_id": task_id, "title": moved.title, "reason": reason},
         )
+        role_id = moved.assignee_role_id or ""
         with self._guard:
             self._waiting.discard(task_id)
+            self._dequeue_locked(role_id, task_id)
+            if self._role_running.get(role_id) == task_id:
+                # 取消正在跑的那条：立刻释放角色槽，让队里的下一条能接上。
+                # 它的线程仍在跑，但 _run 末尾的终态检查会丢弃结果；_finish 再看到槽不是自己就不会误清。
+                self._role_running.pop(role_id, None)
             pending = self._timers.pop(task_id, None)
         if pending is not None:
             pending.cancel()  # 人取消了就别再自动重试
@@ -226,14 +259,60 @@ class TaskDispatcher:
         )
         return False
 
-    def _start(self, task: Task, framework: Framework, *, resume: bool = False) -> bool:
+    def _dequeue(self, task: Task) -> None:
+        """人显式放行时，把任务从它角色的队列里摘掉（不在就忽略）。"""
+        role_id = task.assignee_role_id or ""
+        with self._guard:
+            self._dequeue_locked(role_id, task.id)
+
+    def _dequeue_locked(self, role_id: str, task_id: str) -> None:
+        queue = self._queues.get(role_id)
+        if queue is None:
+            return
+        try:
+            queue.remove(task_id)
+        except ValueError:
+            pass
+        if not queue:
+            self._queues.pop(role_id, None)
+
+    def _start(
+        self,
+        task: Task,
+        framework: Framework,
+        *,
+        resume: bool = False,
+        head: bool = False,
+        force: bool = False,
+    ) -> bool:
         # 屏障：依赖任务全 accepted 才放行，没齐就拦住，绝不带着未完成依赖开工。
         if not resume and not self._tasks.deps_ready(self._project_id, task.id):
             return self._defer(task, "依赖任务尚未全部验收通过")
 
+        role_id = task.assignee_role_id or ""
         with self._guard:
             if task.id in self._running:
                 return False
+            current = self._role_running.get(role_id)
+            # resume 是进程重启后重挂那些库里已是 running 的任务，必须直接重起线程，
+            # 不能被当成新任务排进队列（否则状态停在 running 却永远不跑）。
+            if not force and not resume and current is not None and current != task.id:
+                # 角色正忙：入队，等它手头这条收尾后自动接上（同角色串行）。
+                queue = self._queues.setdefault(role_id, deque())
+                if task.id not in queue:
+                    if head:
+                        queue.appendleft(task.id)
+                    else:
+                        queue.append(task.id)
+                    self._events.append(
+                        project_id=self._project_id,
+                        type="task.queued",
+                        task_id=task.id,
+                        reason=f"角色 {role_id} 正忙，按执行时机排队",
+                    )
+                return False
+            self._dequeue_locked(role_id, task.id)
+            self._role_running[role_id] = task.id
             run_id = f"run_{task.id}_{uuid.uuid4().hex[:12]}"
             self._running[task.id] = run_id
 
@@ -412,118 +491,30 @@ class TaskDispatcher:
         self._publish(self._project_id, "task.blocked", run_id, {"task_id": task.id, "reason": reason})
         self._retry_or_escalate(task.id, reason)
 
-    def _retry_or_escalate(self, task_id: str, reason: str) -> None:
-        """失败后先自愈：还有重试额度就延时重跑，用完才上报派单人。
-
-        attempt 是已尝试次数，是否还能重试由领域层的 should_retry 判定，
-        这里只负责「回 assigned → 定时 → 起跑」这条确定性流程。
-        """
-        task = self._tasks.get(self._project_id, task_id)
-        if task is None or task.state != BLOCKED:
-            return
-        if not should_retry(task.attempt):
-            self._escalate(task, reason)
-            return
-
-        attempt = task.attempt + 1
-        moved = self._tasks.transition(
-            project_id=self._project_id,
-            task_id=task_id,
-            target=ASSIGNED,
-            actor_type="system",
-            reason=f"运行失败，自动重试（第 {attempt} 次尝试）：{reason}",
-            attempt=attempt,
-        )
-        self._events.append(
-            project_id=self._project_id,
-            type="task.retry_scheduled",
-            task_id=task_id,
-            payload={"attempt": attempt, "delay_seconds": self._retry_delay, "reason": reason},
-        )
-        self._publish(
-            self._project_id, "task.retried", task_id,
-            {"task_id": task_id, "attempt": attempt, "delay_seconds": self._retry_delay},
-        )
-        self._schedule_retry(task_id, self._retry_delay)
-        _ = moved
-
-    def _escalate(self, task: Task, reason: str) -> None:
-        """重试额度用完：推进复盘，并把失败上报给派单人。
-
-        进复盘而不是直接交给派单人，是为了让处理动作必须带四项复盘结论，
-        不能「知道了，再试一次」这种口头决定绕过管理流程。
-        """
-        try:
-            moved = self._tasks.transition(
-                project_id=self._project_id,
-                task_id=task.id,
-                target=SUPERVISING,
-                actor_type="system",
-                reason=f"重试 {RETRY_LIMIT} 次仍失败，上报派单人：{reason}",
-            )
-        except TaskError as exc:
-            self._events.append(
-                project_id=self._project_id,
-                type="task.escalation_failed",
-                task_id=task.id,
-                reason=str(exc),
-            )
-            return
-        self._events.append(
-            project_id=self._project_id,
-            type="task.escalated",
-            task_id=task.id,
-            payload={"dispatched_by": task.dispatched_by, "reason": reason, "attempt": task.attempt},
-        )
-        self._publish(
-            self._project_id, "task.escalated", task.id,
-            {"task_id": task.id, "dispatched_by": task.dispatched_by, "reason": reason},
-        )
-        if self._on_escalated is not None:
-            try:
-                self._on_escalated(moved, reason)
-            except Exception as exc:  # noqa: BLE001 - 通知失败不能回滚已落库的上报
-                self._events.append(
-                    project_id=self._project_id,
-                    type="task.escalation_notify_failed",
-                    task_id=task.id,
-                    reason=str(exc),
-                )
-
-    def _schedule_retry(self, task_id: str, delay: float) -> None:
-        """延后重跑；同一任务只保留一个定时器，避免多次失败叠出多个线程。"""
-        with self._guard:
-            old = self._timers.pop(task_id, None)
-            if old is not None:
-                old.cancel()
-            timer = threading.Timer(delay, self._fire_retry, args=(task_id,))
-            timer.daemon = True
-            self._timers[task_id] = timer
-        timer.start()
-
-    def _fire_retry(self, task_id: str) -> None:
-        with self._guard:
-            self._timers.pop(task_id, None)
-            still_running = task_id in self._running
-            if still_running:
-                # 上一轮线程还没退出（重试间隔很短时会撞上），此刻 _start 会被去重挡掉。
-                # 先记下来，等 _finish 收尾时立刻补跑，不靠再等一个间隔。
-                self._pending_retry.add(task_id)
-                return
-        task = self._tasks.get(self._project_id, task_id)
-        if task is None or task.state != ASSIGNED:
-            return  # 期间被取消或已有人工处理，不再自动跑
-        self._start(task, load_framework(self._project_dir))
-
     def _finish(self, task_id: str) -> None:
+        """运行收尾：释放角色槽，自动接上该角色队列里的下一条。"""
+        task = self._tasks.get(self._project_id, task_id)
+        role_id = (task.assignee_role_id or "") if task else ""
         with self._guard:
             self._running.pop(task_id, None)
             self._waiting.discard(task_id)
+            if role_id and self._role_running.get(role_id) == task_id:
+                self._role_running.pop(role_id, None)
+            next_id: str | None = None
+            queue = self._queues.get(role_id) if role_id else None
+            if queue:
+                next_id = queue.popleft()
+                if not queue:
+                    self._queues.pop(role_id, None)
             due = task_id in self._pending_retry
             if due:
                 self._pending_retry.discard(task_id)
         if due:
             self._fire_retry(task_id)  # 上一轮已收尾，补跑那个被撞掉的重试
+        if next_id is not None:
+            nxt = self._tasks.get(self._project_id, next_id)
+            if nxt is not None and nxt.state == ASSIGNED:
+                self._start(nxt, load_framework(self._project_dir), force=True)
 
 
 def _write_paths(definition: dict) -> list[str]:

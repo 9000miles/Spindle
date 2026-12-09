@@ -97,10 +97,17 @@ const STATUS_TEXT: Record<string, string> = {
   cancelled: '已取消',
 }
 
+// 任务状态用不同字形区分，色盲用户也能靠形状分辨，不只靠颜色。
+const STATUS_GLYPH: Record<string, string> = {
+  created: '○', assigned: '◔', running: '◑', submitted: '◕', reviewing: '◉',
+  supervising: '◇', rework: '◈', awaiting_human: '★', accepted: '✓',
+  escalated: '!', blocked: '✕', cancelled: '—',
+}
+
 export function StatusDot({ status }: { status: string }) {
   return (
-    <span className={`status status-${status}`}>
-      <i aria-hidden="true" />
+    <span className={`status status-${status}`} title={STATUS_TEXT[status] ?? status}>
+      <i aria-hidden="true">{STATUS_GLYPH[status] ?? '·'}</i>
       {STATUS_TEXT[status] ?? status}
     </span>
   )

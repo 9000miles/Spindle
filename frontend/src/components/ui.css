@@ -104,26 +104,36 @@
   white-space: nowrap;
 }
 .status i {
-  width: 5px;
-  height: 5px;
-  background: var(--faint);
-  display: block;
+  width: 11px;
+  height: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--faint);
 }
+/* 背景色只作辅助，字形（STATUS_GLYPH）才是主要区分手段。 */
 .status-valid i,
-.status-applied i {
-  background: var(--ok);
-}
+.status-applied i,
+.status-accepted i,
+.status-running i { color: var(--ok); }
 .status-invalid i,
-.status-failed i {
-  background: var(--bad);
-}
-.status-missing i {
-  background: var(--warn);
-}
+.status-failed i,
+.status-blocked i,
+.status-escalated i { color: var(--bad); }
+.status-missing i,
+.status-supervising i,
+.status-rework i { color: var(--warn); }
 .status-pending i,
-.status-approved i {
-  background: var(--info);
-}
+.status-approved i,
+.status-assigned i,
+.status-submitted i,
+.status-reviewing i,
+.status-awaiting_human i { color: var(--info); }
+.status-created i,
+.status-cancelled i { color: var(--faint); }
 
 .empty {
   margin: 0;

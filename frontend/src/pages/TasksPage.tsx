@@ -22,11 +22,14 @@ const STATE_TEXT: Record<TaskState, string> = {
 }
 
 const MODE_TEXT: Record<string, string> = {
-  now: '马上干',
-  piggyback: '捎带干',
+  now: '插队',
+  piggyback: '捎带',
   queued: '排队',
+  remember: '记着',
 }
 
+// 默认隐藏已验收/已取消；escalated 是待处理异常，保留在列表里。
+const DEFAULT_HIDDEN: TaskState[] = ['accepted', 'cancelled']
 // 后端 start_queued 只接受 assigned；running 任务点「放行」必报错。
 const RELEASABLE_STATES: TaskState[] = ['assigned']
 
@@ -44,11 +47,16 @@ export default function TasksPage() {
     [org.data],
   )
   const [stateFilter, setStateFilter] = useState<string>('')
+  const [showDone, setShowDone] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState<unknown>(null)
   const [actionNote, setActionNote] = useState<string | null>(null)
 
-  const tasks = (data?.tasks ?? []).filter((task) => !stateFilter || task.state === stateFilter)
+  const tasks = (data?.tasks ?? []).filter(
+    (task) =>
+      (!stateFilter || task.state === stateFilter) &&
+      (showDone || !DEFAULT_HIDDEN.includes(task.state)),
+  )
 
   async function start(task: Task) {
     setBusy(task.id)
@@ -86,6 +94,9 @@ export default function TasksPage() {
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
+          <Button onClick={() => setShowDone((value) => !value)} aria-pressed={showDone}>
+            {showDone ? '隐藏已完成' : '显示已完成'}
+          </Button>
           <Link to={`/projects/${projectId}/lessons`}><Button>经验审核</Button></Link>
           <Link to={`/projects/${projectId}`}><Button>回对话</Button></Link>
         </div>
@@ -105,7 +116,6 @@ export default function TasksPage() {
               <li key={task.id} className="task-row">
                 <div className="task-main">
                   <Link to={`/projects/${projectId}/tasks/${task.id}`} className="task-title">{task.title}</Link>
-                  <span className="task-id mono">{task.id}</span>
                 </div>
                 <div className="task-meta">
                   <StatusDot status={task.state} />
