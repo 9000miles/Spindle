@@ -209,7 +209,7 @@ def test_submit_result_exposes_lessons(tmp_path: Path) -> None:
     assert "lesson_candidates" in executor.TaskRun.__dataclass_fields__
 
 
-def test_dispatcher_persists_candidates(tmp_path: Path, monkeypatch) -> None:
+def test_dispatcher_persists_candidates(tmp_path: Path) -> None:
     """dispatcher 在提交后逐条落库并记 lesson.proposed 事件。"""
     from app.domain import task as t
 
@@ -221,11 +221,7 @@ def test_dispatcher_persists_candidates(tmp_path: Path, monkeypatch) -> None:
     )
     task = store.transition(project_id="p1", task_id=task.id, target=t.ASSIGNED, actor_type="system")
 
-    from app.models import config as model_config
-
     turn = executor.TaskRun(submitted=True, summary="干完了", lesson_candidates=["经验一", "经验二"])
-    monkeypatch.setattr(executor, "run_task", lambda *a, **k: turn)
-    monkeypatch.setattr(model_config, "resolve", lambda *a, **k: object())
 
     published: list[tuple[str, dict]] = []
     dispatcher = TaskDispatcher(
@@ -236,6 +232,7 @@ def test_dispatcher_persists_candidates(tmp_path: Path, monkeypatch) -> None:
         project_id="p1",
         project_dir=project_dir,
         publish=lambda pid, kind, run_id, payload: published.append((kind, payload)),
+        role_runner=lambda **_k: turn,
         lessons=LessonStore(tmp_path / "state.db"),
     )
     assert dispatcher.dispatch(task) is True

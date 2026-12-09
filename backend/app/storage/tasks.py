@@ -117,9 +117,10 @@ class TaskStore:
             row = conn.execute(
                 "SELECT * FROM tasks WHERE project_id = ? AND id = ?", (project_id, task_id)
             ).fetchone()
+            # 复用连接顺带查依赖，避免每条任务开关两次库。
+            return _row_to_task(row, conn) if row else None
         finally:
             conn.close()
-        return _row_to_task(row) if row else None
 
     def count(self, project_id: str) -> int:
         """项目任务总数；项目卡片只需要数字，不读整批任务。"""
@@ -148,9 +149,10 @@ class TaskStore:
                     "SELECT * FROM tasks WHERE project_id = ? ORDER BY created_at DESC LIMIT ?",
                     (project_id, limit),
                 ).fetchall()
+            # 一次开关库、一次连接查完所有依赖：列表场景不再每行开关一次库。
+            return [_row_to_task(row, conn) for row in rows]
         finally:
             conn.close()
-        return [_row_to_task(row) for row in rows]
 
     def revise(
         self,
@@ -321,10 +323,21 @@ class TaskStore:
             raise TaskError("任务迁移后消失")
         return task
 
-    def add_dependency(self, *, task_id: str, depends_on_task_id: str) -> None:
-        """登记依赖；写入前检测环，DAG 不允许自环与间接环。"""
+    def add_dependency(
+        self, *, project_id: str, task_id: str, depends_on_task_id: str
+    ) -> None:
+        """登记依赖：两端必须同项目且真实存在，再检测环，DAG 不允许自环与间接环。
+
+        项目隔离是信任边界：任务 id 由模型给出，不校验就可能跨项目挂边污染别人的 DAG。
+        """
         if task_id == depends_on_task_id:
             raise TaskError("任务不能依赖自己")
+        # 按项目查：别的项目同名 id 视为不存在，杜绝从别的 DAG 偷挂边。
+        if self.get(project_id, task_id) is None:
+            raise TaskError(f"任务不存在：{task_id}")
+        # 查依赖任务：必须同项目存在，否则能挂上别的项目/不存在的 id。
+        if self.get(project_id, depends_on_task_id) is None:
+            raise TaskError(f"依赖任务不存在：{depends_on_task_id}")
         conn = init_db(self._db_path)
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -391,7 +404,19 @@ def _new_id() -> str:
     return new_task_id()
 
 
-def _row_to_task(row: sqlite3.Row) -> Task:
+def _row_to_task(row: sqlite3.Row, conn: sqlite3.Connection) -> Task:
+    """行转领域对象；依赖列表用调用方的连接顺带查，避免每条任务开关两次库。
+
+    task_dependencies 表无 project_id（任务 id 全局唯一），故只按 task_id 查；列表场景逐行查表，任务量小可接受。
+    """
+    deps = tuple(
+        item["depends_on_task_id"]
+        for item in conn.execute(
+            "SELECT depends_on_task_id FROM task_dependencies WHERE task_id = ? "
+            "ORDER BY depends_on_task_id",
+            (row["id"],),
+        ).fetchall()
+    )
     return Task(
         id=row["id"],
         project_id=row["project_id"],
@@ -409,6 +434,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         dispatched_by=row["dispatched_by"] if "dispatched_by" in row.keys() else "commander",
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        depends_on=deps,
     )
 
 

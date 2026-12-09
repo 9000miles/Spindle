@@ -45,12 +45,14 @@ class TaskPort:
         dispatch_mode: str = t.DISPATCH_NOW,
         dispatch_text: str = "",
         dispatched_by: str = "commander",
+        depends_on: list[str] | None = None,
     ) -> dict[str, Any]:
         """建任务并当场指派；验收标准、执行与检查角色在这一步定下，之后冻结。
 
         dispatched_by 是派单人：总指挥自己派就是 "commander"，角色代派就传角色 id。
         角色派活只限自己的子树，跨子树由共同上级来派——这条在编排层强制，
         不靠提示词自觉。检查角色默认就是派单人，让「结果往上级提交」成为默认行为。
+        depends_on 是前置任务 id 列表：建边必须在 dispatch 之前，否则调度器会漏看屏障。
         """
         framework = self._framework()
         roles = {role.id for role in framework.roles}
@@ -106,6 +108,13 @@ class TaskPort:
             reason=f"角色 {dispatcher} 指派" if by_role else "总指挥指派",
             assignee_role_id=assignee_role_id,
         )
+        # 先建依赖边再 dispatch：调度器按 deps_ready 守门，边晚于 dispatch 就形同虚设。
+        for dep_id in dict.fromkeys(depends_on or []):
+            self._store.add_dependency(
+                project_id=self._dispatcher.project_id,
+                task_id=assigned.id,
+                depends_on_task_id=dep_id,
+            )
         self._dispatcher.dispatch(assigned)
         return {
             "id": assigned.id,
@@ -113,6 +122,7 @@ class TaskPort:
             "assignee_role_id": assigned.assignee_role_id,
             "reviewer_role_id": assigned.reviewer_role_id,
             "dispatch_mode": assigned.dispatch_mode,
+            "depends_on": [dep for dep in dict.fromkeys(depends_on or [])],
         }
 
     def _framework(self):
@@ -142,6 +152,7 @@ class TaskPort:
             "title": item.title,
             "state": item.state,
             "assignee_role_id": item.assignee_role_id,
+            "depends_on": list(item.depends_on),
             "dispatch_mode": item.dispatch_mode,
             "acceptance_criteria": item.acceptance_criteria,
             "dispatch_text": item.dispatch_text,

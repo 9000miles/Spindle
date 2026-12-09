@@ -42,6 +42,7 @@ SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent），�
 - 框架还没有或校验不过时，先为它设计一套组织：贴合这个项目实际的工作，角色数量以够用为准，不为齐全而堆角色。
 - 框架已存在时，正常回答问题；人要求调整组织时，用 propose_change 提交 role_create / role_update / organization_update 提案。
 - 框架已建立后，可以派活：先用 list_roles 确认角色，再用 create_task 建任务并自己判断 dispatch_mode（now 插队/queued 排队/piggyback 捎带/remember 记着），用 list_tasks 看进度。
+- 任务有先后依赖时，下游 create_task 传 depends_on（上游任务 id 列表）；依赖未全部验收通过，下游自动等待，等齐后才开工。
 - 同角色一次只跑一条任务：now/piggyback 排到队首（不抢占正在跑的），queued 排队尾，remember 只记着不自动开工。
 - 只提交 .spindle/ 下的文件：project.yaml、organization.yaml、roles/<id>/role.yaml。
 - 每个角色必须有 boundaries.write，且只能写自己的 .spindle/roles/<id>/MEMORY.md。
@@ -100,6 +101,7 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
         reviewer_role_id: str | None = None,
         dispatch_mode: str = "now",
         dispatch_text: str = "",
+        depends_on: list[str] | None = None,
     ) -> dict[str, Any]:
         """建一条任务并指派。dispatch_mode：now 插队 / queued 排队 / piggyback 捎带 / remember 记着。
 
@@ -110,6 +112,7 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
             reviewer_role_id: 检查角色 id，必填（没有它任务提交后验收跑不起来）；必须区别于执行角色，先 list_roles 确认存在
             dispatch_mode: 同角色一次只跑一条——急着要就 now（排队首），手头有活顺手做就 piggyback（也排队首），常规就 queued（排队尾），以后再说就 remember（不自动开工）
             dispatch_text: 你派活时给人看的完整说明，人会在任务详情里读到；不要写工具调用格式
+            depends_on: 前置任务 id 列表，全部验收通过后本任务才起跑；留空表示无依赖
         """
         if tasks is None:
             return {"error": "框架尚未建立，先设计组织并通过审批"}
@@ -131,10 +134,16 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
                 reviewer_role_id=reviewer,
                 dispatch_mode=dispatch_mode,
                 dispatch_text=dispatch_text,
+                depends_on=depends_on,
             )
         except Exception as exc:
             return {"error": str(exc)}
-        return {"task_id": task["id"], "state": task["state"], "dispatch_mode": task["dispatch_mode"]}
+        return {
+            "task_id": task["id"],
+            "state": task["state"],
+            "dispatch_mode": task["dispatch_mode"],
+            "depends_on": task.get("depends_on", []),
+        }
 
     @tool
     def list_tasks(state: str | None = None) -> list[dict[str, Any]]:

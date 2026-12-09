@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,7 @@ from test_bootstrap import (  # type: ignore[import-not-found]
     PROJECT_YAML,
     WRITER_ROLE,
 )
-from test_dispatcher import _project  # type: ignore[import-not-found]
+from test_dispatcher import _project, _Submitted  # type: ignore[import-not-found]
 
 
 def _store(tmp_path: Path) -> TaskStore:
@@ -46,7 +47,10 @@ def _port(tmp_path: Path, project_dir: Path, dispatcher: TaskDispatcher) -> Task
     return TaskPort(store=_store(tmp_path), dispatcher=dispatcher, project_dir=project_dir)
 
 
-def _dispatcher(tmp_path: Path, project_dir: Path) -> TaskDispatcher:
+def _dispatcher(tmp_path: Path, project_dir: Path, role_runner: Any | None = None) -> TaskDispatcher:
+    # 默认假端口提交成功；需要观察运行过程的测试传自己的 callable
+    if role_runner is None:
+        role_runner = lambda **_k: _Submitted()
     return TaskDispatcher(
         tasks=_store(tmp_path),
         locks=PathLocks(tmp_path / "state.db"),
@@ -55,6 +59,7 @@ def _dispatcher(tmp_path: Path, project_dir: Path) -> TaskDispatcher:
         project_id="p1",
         project_dir=project_dir,
         publish=lambda *a: None,
+        role_runner=role_runner,
     )
 
 
@@ -149,28 +154,22 @@ def test_list_for_role_only_subtree(tmp_path: Path) -> None:
     assert all(item["assignee_role_id"] == "writer" for item in out)
 
 
-def test_promote_inserts_at_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_promote_inserts_at_head(tmp_path: Path) -> None:
     """promote 把任务插到角色队首，不抢占正在跑的那条。"""
     import threading
 
-    import app.scheduler.dispatcher as dm
-
-    monkeypatch.setattr(dm.model_config, "resolve", lambda *a, **k: object())
     project_dir = _project(tmp_path)
-    dispatcher = _dispatcher(tmp_path, project_dir)
     task = _assigned(tmp_path, mode=t.DISPATCH_NOW)  # 第一条插队立即起跑
 
     started: list[str] = []
     release = threading.Event()
 
-    from test_dispatcher import _Submitted  # type: ignore[import-not-found]
-
-    def fake_run(model, *, task, **kwargs):
+    def fake_run(*, task, **_kwargs):
         started.append(task.id)
         release.wait(5)  # 每条都停住，方便观察队列顺序
         return _Submitted()
 
-    monkeypatch.setattr(dm.executor, "run_task", fake_run)
+    dispatcher = _dispatcher(tmp_path, project_dir, role_runner=fake_run)
     assert dispatcher.dispatch(task) is True  # 第一条立刻跑，占住 writer 槽
     deadline = time.time() + 5
     while len(started) < 1 and time.time() < deadline:

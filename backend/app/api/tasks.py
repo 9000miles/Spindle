@@ -49,6 +49,7 @@ def _task_payload(task) -> dict:
         "dispatch_text": task.dispatch_text,
         "summary": task.summary,
         "artifact_paths": list(task.artifact_paths),
+        "depends_on": list(task.depends_on),
         "dispatched_by": task.dispatched_by,
         "attempt": task.attempt,
         "created_at": task.created_at,

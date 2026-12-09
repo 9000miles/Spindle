@@ -1,6 +1,6 @@
 """最小调度器测试：执行时机分流、写锁排队、提交后状态迁移。
 
-模型调用点在 executor.run_task 上打桩，测的是调度本身，不联网、不跑假图。
+跑角色走注入的 role_runner 假 callable，测的是调度本身，不联网、不跑假图。
 """
 
 from __future__ import annotations
@@ -43,11 +43,15 @@ def _dispatcher(
     project_dir: Path,
     events: list[Any] | None = None,
     *,
+    role_runner: Any | None = None,
     retry_delay: float = t.RETRY_DELAY_SECONDS,
     on_escalated: Any | None = None,
     on_submitted: Any | None = None,
 ) -> TaskDispatcher:
     published: list[Any] = events if events is not None else []
+    # 默认假端口提交成功；需要观察/控制运行过程的测试传自己的 callable
+    if role_runner is None:
+        role_runner = lambda **_k: _Submitted()
     return TaskDispatcher(
         tasks=TaskStore(tmp_path / "state.db"),
         locks=PathLocks(tmp_path / "state.db"),
@@ -56,6 +60,7 @@ def _dispatcher(
         project_id="p1",
         project_dir=project_dir,
         publish=lambda pid, kind, run_id, payload: published.append((kind, payload)),
+        role_runner=role_runner,
         retry_delay=retry_delay,
         on_escalated=on_escalated,
         on_submitted=on_submitted,
@@ -103,25 +108,21 @@ def test_deferred_task_does_not_start(tmp_path: Path) -> None:
     assert any(e["type"] == "task.deferred" and e["task_id"] == task.id for e in events)
 
 
-def test_same_role_serial_queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_same_role_serial_queue(tmp_path: Path) -> None:
     """同角色串行：第二条任务入队，第一条收尾后自动接上（含插队排队首）。"""
-    import app.scheduler.dispatcher as dm
-
     import threading
 
-    monkeypatch.setattr(dm.model_config, "resolve", lambda *a, **k: object())
     started: list[str] = []
     release_first = threading.Event()
 
-    def fake_run(model, *, task, **kwargs):
+    def fake_run(*, task, **_kwargs):
         started.append(task.id)
         if len(started) == 1:
             release_first.wait(5)  # 让第一条停住，才能观察后面的排队
         return _Submitted()
 
-    monkeypatch.setattr(dm.executor, "run_task", fake_run)
     project_dir = _project(tmp_path)
-    dispatcher = _dispatcher(tmp_path, project_dir)
+    dispatcher = _dispatcher(tmp_path, project_dir, role_runner=fake_run)
 
     first = _assigned(tmp_path, mode=t.DISPATCH_NOW)
     assert dispatcher.dispatch(first) is True
@@ -146,13 +147,8 @@ def test_same_role_serial_queue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert dispatcher.current_runs() == {}
 
 
-def test_now_task_runs_and_submits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_now_task_runs_and_submits(tmp_path: Path) -> None:
     """马上干：跑完模型后显式提交，状态从 assigned 走到 submitted。"""
-    import app.scheduler.dispatcher as dispatcher_module
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
-
     project_dir = _project(tmp_path)
     dispatcher = _dispatcher(tmp_path, project_dir)
     task = _assigned(tmp_path)
@@ -190,25 +186,20 @@ def _wait_state(
     return moved
 
 
-def test_no_submit_is_retried_then_escalated(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_submit_is_retried_then_escalated(tmp_path: Path) -> None:
     """角色不提交就进 blocked，但 blocked 不是死路：重试用尽才推进复盘。"""
-    import app.scheduler.dispatcher as dispatcher_module
-
     calls: list[int] = []
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(
-        dispatcher_module.executor,
-        "run_task",
-        lambda *a, **k: (calls.append(1), _NotSubmitted())[1],
-    )
+
+    def no_submit(**_k: Any) -> Any:
+        calls.append(1)
+        return _NotSubmitted()
 
     project_dir = _project(tmp_path)
     escalated: list[str] = []
     dispatcher = _dispatcher(
         tmp_path,
         project_dir,
+        role_runner=no_submit,
         retry_delay=0.01,
         on_escalated=lambda task, reason: escalated.append(task.id),
     )
@@ -230,25 +221,19 @@ def test_no_submit_is_retried_then_escalated(
     assert "task.escalated" in types
 
 
-def test_retry_recovers_when_failure_is_transient(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_retry_recovers_when_failure_is_transient(tmp_path: Path) -> None:
     """偶发失败重跑一次就成：不必惊动派单人。"""
-    import app.scheduler.dispatcher as dispatcher_module
-
     results = [_NotSubmitted(), _Submitted()]
 
-    def flaky(*_a: Any, **_k: Any) -> Any:
+    def flaky(**_k: Any) -> Any:
         return results.pop(0) if results else _Submitted()
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", flaky)
 
     project_dir = _project(tmp_path)
     escalated: list[str] = []
     dispatcher = _dispatcher(
         tmp_path,
         project_dir,
+        role_runner=flaky,
         retry_delay=0.01,
         on_escalated=lambda task, reason: escalated.append(task.id),
     )
@@ -261,13 +246,8 @@ def test_retry_recovers_when_failure_is_transient(
     assert escalated == []
 
 
-def test_lock_conflict_blocks_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lock_conflict_blocks_task(tmp_path: Path) -> None:
     """另一个运行占着写路径时，当前任务进 blocked 并走重试，不硬闯。"""
-    import app.scheduler.dispatcher as dispatcher_module
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
-
     project_dir = _project(tmp_path)
     dispatcher = _dispatcher(tmp_path, project_dir, retry_delay=0.01)
     PathLocks(tmp_path / "state.db").acquire(
@@ -317,23 +297,18 @@ def test_cancel_marks_cancelled_and_keeps_dispatcher(tmp_path: Path) -> None:
         dispatcher.cancel(task.id)
 
 
-def test_cancelled_task_discards_late_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cancelled_task_discards_late_result(tmp_path: Path) -> None:
     """取消后模型仍会跑完；结果必须丢弃，不能把 cancelled 拉回 submitted 或 blocked。"""
     import time
 
-    import app.scheduler.dispatcher as dispatcher_module
-
     gate = __import__("threading").Event()
 
-    def slow_submit(*_a: Any, **_k: Any) -> Any:
+    def slow_submit(**_k: Any) -> Any:
         gate.wait(5)
         return _Submitted()
 
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", slow_submit)
-
     project_dir = _project(tmp_path)
-    dispatcher = _dispatcher(tmp_path, project_dir)
+    dispatcher = _dispatcher(tmp_path, project_dir, role_runner=slow_submit)
     task = _assigned(tmp_path)
     dispatcher.dispatch(task)
     dispatcher.cancel(task.id, reason="不要了")
@@ -347,13 +322,9 @@ def test_cancelled_task_discards_late_result(tmp_path: Path, monkeypatch: pytest
     assert moved.state == t.CANCELLED
 
 
-def test_cancel_running_task_keeps_role_slot_until_thread_ends(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cancel_running_task_keeps_role_slot_until_thread_ends(tmp_path: Path) -> None:
     """取消正在跑的任务不能立刻放角色槽：线程还在跑，新任务不该抢跑。"""
     import time
-
-    import app.scheduler.dispatcher as dispatcher_module
 
     gate = __import__("threading").Event()
     started: list[str] = []
@@ -361,16 +332,13 @@ def test_cancel_running_task_keeps_role_slot_until_thread_ends(
     project_dir = _project(tmp_path)
     first = _assigned(tmp_path)
 
-    def run(_model: Any, *, task: Any, **_k: Any) -> Any:
+    def run(*, task: Any, **_k: Any) -> Any:
         started.append(task.id)
         if task.id == first.id:
             gate.wait(5)  # 被取消的线程仍卡在模型调用里
         return _Submitted()
 
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", run)
-
-    dispatcher = _dispatcher(tmp_path, project_dir)
+    dispatcher = _dispatcher(tmp_path, project_dir, role_runner=run)
     dispatcher.dispatch(first)
     deadline = time.time() + 5
     while time.time() < deadline and not started:  # 等旧线程真进到模型调用
@@ -387,14 +355,9 @@ def test_cancel_running_task_keeps_role_slot_until_thread_ends(
     assert third.id in started  # 旧线程真结束后，队列里的第三条自动接上
 
 
-def test_recover_restarts_residual_running_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_recover_restarts_residual_running_task(tmp_path: Path) -> None:
     """进程重启后库里残留的 running 任务要接着跑完，而不是永远卡住。"""
     import time
-
-    import app.scheduler.dispatcher as dispatcher_module
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
 
     project_dir = _project(tmp_path)
     task = _assigned(tmp_path)
@@ -416,15 +379,8 @@ def test_recover_restarts_residual_running_task(tmp_path: Path, monkeypatch: pyt
     assert moved.state == t.SUBMITTED
 
 
-def test_submitted_review_failure_moves_task_visible(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_submitted_review_failure_moves_task_visible(tmp_path: Path) -> None:
     """验收回调抛错时任务不能永久停在 submitted，要进 blocked 走失败自愈。"""
-    import app.scheduler.dispatcher as dispatcher_module
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
-
     project_dir = _project(tmp_path)
     dispatcher = _dispatcher(
         tmp_path,
@@ -438,16 +394,9 @@ def test_submitted_review_failure_moves_task_visible(
     assert moved.state in (t.BLOCKED, t.SUPERVISING)
 
 
-def test_recover_restarts_assigned_waiting_barrier(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_recover_restarts_assigned_waiting_barrier(tmp_path: Path) -> None:
     """进程重启后 assigned 且依赖已齐的任务要重新起跑，不能永远卡住。"""
     import time
-
-    import app.scheduler.dispatcher as dispatcher_module
-
-    monkeypatch.setattr(dispatcher_module.model_config, "resolve", lambda *a, **k: object())
-    monkeypatch.setattr(dispatcher_module.executor, "run_task", lambda *a, **k: _Submitted())
 
     project_dir = _project(tmp_path)
     task = _assigned(tmp_path)  # 无依赖，deps_ready 为真

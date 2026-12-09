@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -237,6 +238,7 @@ def _dispatcher(
         project_id="p1",
         project_dir=project_dir,
         publish=lambda pid, kind, run_id, payload: published.append((kind, payload)),
+        role_runner=lambda **_kwargs: _Submitted(),
     )
 
 
@@ -244,6 +246,7 @@ class _Submitted:
     submitted = True
     summary = "写完了"
     artifact_paths = ["docs/README.md"]
+    lesson_candidates: list[Any] = []
 
 
 def test_dependency_not_accepted_is_deferred(tmp_path: Path) -> None:
@@ -254,11 +257,91 @@ def test_dependency_not_accepted_is_deferred(tmp_path: Path) -> None:
     dep = store.create(project_id="p1", title="依赖", acceptance_criteria="x", assignee_role_id="writer")
     store.transition(project_id="p1", task_id=dep.id, target=t.ASSIGNED, actor_type="system")
     task = store.create(project_id="p1", title="下游", acceptance_criteria="y", assignee_role_id="writer")
-    store.add_dependency(task_id=task.id, depends_on_task_id=dep.id)
+    store.add_dependency(
+        project_id="p1", task_id=task.id, depends_on_task_id=dep.id
+    )
     task = store.transition(project_id="p1", task_id=task.id, target=t.ASSIGNED, actor_type="system")
 
     assert dispatcher.dispatch(task) is False
     events = EventStore(tmp_path / "state.db").after("p1", 0)
     assert any(e["type"] == "barrier.waiting" and e["task_id"] == task.id for e in events)
+
+
+def test_dependency_release_ready_starts_downstream(tmp_path: Path) -> None:
+    """端到端：下游先被屏障拦住，上游 accept 触发 release_ready 后下游真起跑。
+
+    跑角色走注入的假 role_runner；accept 走真实 ReviewService，确认放行链不是空转。
+    """
+    from app.orchestrator.review import ReviewService
+
+    project_dir = _project(tmp_path)
+    started: list[str] = []
+
+    def fake_runner(**kwargs: Any) -> _Submitted:
+        task = kwargs["task"]
+        started.append(task.id)
+        return _Submitted()
+
+    dispatcher = TaskDispatcher(
+        tasks=TaskStore(tmp_path / "state.db"),
+        locks=PathLocks(tmp_path / "state.db"),
+        events=EventStore(tmp_path / "state.db"),
+        home=tmp_path / "home",
+        project_id="p1",
+        project_dir=project_dir,
+        publish=lambda *_a: None,
+        role_runner=fake_runner,
+    )
+    store = TaskStore(tmp_path / "state.db")
+    upstream = store.create(
+        project_id="p1", title="上游", acceptance_criteria="x", assignee_role_id="writer",
+        reviewer_role_id="commander",
+    )
+    upstream = store.transition(
+        project_id="p1", task_id=upstream.id, target=t.ASSIGNED, actor_type="system"
+    )
+    downstream = store.create(
+        project_id="p1", title="下游", acceptance_criteria="y", assignee_role_id="writer",
+        reviewer_role_id="commander",
+    )
+    store.add_dependency(
+        project_id="p1", task_id=downstream.id, depends_on_task_id=upstream.id
+    )
+    downstream = store.transition(
+        project_id="p1", task_id=downstream.id, target=t.ASSIGNED, actor_type="system"
+    )
+
+    assert dispatcher.dispatch(downstream) is False  # 依赖未齐，落 barrier.waiting
+    assert dispatcher.dispatch(upstream) is True
+    # 等上游后台线程真正跑完并提交（SUBMITTED），避免手动迁移和线程抢状态。
+    deadline = time.monotonic() + 3
+    while (
+        store.get("p1", upstream.id).state != t.SUBMITTED or dispatcher.current_runs()
+    ) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert upstream.id in started
+    assert store.get("p1", upstream.id).state == t.SUBMITTED
+    assert downstream.id not in started
+
+    review = ReviewService(
+        tasks=store,
+        reviews=ReviewStore(tmp_path / "state.db"),
+        events=EventStore(tmp_path / "state.db"),
+        home=tmp_path / "home",
+        project_id="p1",
+        project_dir=project_dir,
+        publish=lambda *_a: None,
+        on_settled=dispatcher.release_ready,
+    )
+    for target in (t.REVIEWING, t.AWAITING_HUMAN):
+        store.transition(
+            project_id="p1", task_id=upstream.id, target=target, actor_type="system"
+        )
+    review.accept(store.get("p1", upstream.id))  # 触发 release_ready
+
+    deadline = time.monotonic() + 3
+    while downstream.id not in started and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert downstream.id in started  # 下游真起跑，不只是状态变了
 
 

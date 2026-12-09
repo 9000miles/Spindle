@@ -97,6 +97,8 @@ class Task:
     dispatched_by: str = "commander"
     created_at: str = ""
     updated_at: str = ""
+    # 前置依赖任务 id；纯领域模型只存值，建边校验与环检测由仓储层负责
+    depends_on: tuple[str, ...] = ()
 
 
 def new_task_id() -> str:

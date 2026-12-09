@@ -43,9 +43,6 @@ from app.domain.task import (
     TaskError,
 )
 from app.domain.lesson import normalize_candidate_content
-from app.models import config as model_config
-from app.models.config import ResolvedModel
-from app.runtime import executor
 from app.scheduler.retry import RetryMixin
 from app.storage.events import EventStore
 from app.storage.lessons import LessonStore
@@ -57,6 +54,10 @@ EventSink = Callable[[str, str, str | None, dict], None]
 SubmittedHook = Callable[[Task], None]
 # 重试耗尽的回调：交给编排层通知派单人；调度层不知道会话与提示词
 EscalatedHook = Callable[[Task, str], None]
+# 跑角色端口：把「解析模型配置 + 跑角色」封成一次调用由 API 层注入。
+# 调度层只依赖领域层 Task，返回值按鸭子类型用（只需 submitted/summary/... 属性），
+# 不 import 运行时类型，避免调度层反向依赖模型接入层与 Agent 运行时。
+RoleRunner = Callable[..., Any]
 
 
 class DispatcherError(RuntimeError):
@@ -83,8 +84,11 @@ class TaskDispatcher(RetryMixin):
         on_submitted: SubmittedHook | None = None,
         on_escalated: EscalatedHook | None = None,
         dispatch_port: Any | None = None,
+        role_runner: RoleRunner,
         retry_delay: float = RETRY_DELAY_SECONDS,
     ) -> None:
+        # 必传关键字参数：漏注在构造期就报 TypeError，杜绝静默空跑（红线）
+        self._role_runner = role_runner
         self._tasks = tasks
         self._locks = locks
         self._events = events
@@ -346,11 +350,6 @@ class TaskDispatcher(RetryMixin):
         stop_renew: threading.Event | None = None
         renew_thread: threading.Thread | None = None
         try:
-            resolved = model_config.resolve(
-                self._home,
-                project_model=model_config.read_project_model_field(self._project_dir),
-                role_model=role.definition.get("model") or "inherit",
-            )
             # 恢复运行的任务本来就停在 running，再迁一次是非法自环，跳过。
             if not resume:
                 self._tasks.transition(
@@ -384,13 +383,16 @@ class TaskDispatcher(RetryMixin):
             # 拿到锁（或无需锁）才放行：等齐在 _start 完成，这里播报执行期锁定
             self._barrier(task, run_id, acquired)
 
-            turn = executor.run_task(
-                resolved,
-                project_dir=self._project_dir,
+            # 解析模型 + 跑角色是注入端口的事；on_event/dispatch_port 必须调用时透传：
+            # 前者承载 SSE 流式增量，后者是角色派活工具，构造期固化会丢掉两者。
+            turn = self._role_runner(
                 task=task,
                 role_id=task.assignee_role_id or "",
-                dispatch=self._dispatch_port,
+                role_model=role.definition.get("model") or "inherit",
+                project_dir=self._project_dir,
+                home=self._home,
                 on_event=lambda event: self._forward(task.id, run_id, event),
+                dispatch_port=self._dispatch_port,
             )
             # 线程杀不掉，取消后模型还会跑完；这时的结果必须丢弃，不能把 cancelled 拉回 submitted/blocked。
             latest = self._tasks.get(self._project_id, task.id)

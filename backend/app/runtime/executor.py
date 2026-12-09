@@ -62,6 +62,7 @@ DISPATCH_SECTION = """
 验收标准要写清怎么算干完；检查角色默认就是你自己，除非你指定树内另一个人。
 同角色一次只跑一条：dispatch_mode 用 now 插队（排队首）、queued 排队（排队尾）、piggyback 捎带（顺手做、也排队首）、remember 记着（不自动开工）。
 只给自己树下的人派活，跨团队的需求要交给共同上级。
+任务有先后依赖时，给 create_task 传 depends_on（上游任务 id 列表）；上游没验收通过，下游自动等待。
 """
 
 # 角色独立对话的提示词：以自己的身份聊天，能看自己任务、按要求改，但不替总指挥派活。
@@ -185,6 +186,7 @@ def _team_tools(
         assignee_role_id: str,
         dispatch_mode: str = "now",
         dispatch_text: str = "",
+        depends_on: list[str] | None = None,
     ) -> dict[str, Any]:
         """给自己树下的角色建任务并指派；检查角色默认是你自己。
 
@@ -194,6 +196,7 @@ def _team_tools(
             assignee_role_id: 执行角色，必须在你树下（先 list_my_team）
             dispatch_mode: now 插队 / queued 排队 / piggyback 捎带 / remember 记着（同角色一次只跑一条）
             dispatch_text: 给人看的派活说明
+            depends_on: 前置任务 id 列表，全部验收通过后本任务才起跑；留空表示无依赖
         """
         clean_title = str(title or "").strip()
         clean_criteria = str(acceptance_criteria or "").strip()
@@ -207,10 +210,16 @@ def _team_tools(
                 dispatch_mode=dispatch_mode,
                 dispatch_text=dispatch_text,
                 dispatched_by=role_id,
+                depends_on=depends_on,
             )
         except Exception as exc:  # noqa: BLE001 - 编排层错误原样回给模型，让它改参数
             return {"error": str(exc)}
-        return {"task_id": created["id"], "state": created["state"], "note": f"已派给 {assignee_role_id}"}
+        return {
+            "task_id": created["id"],
+            "state": created["state"],
+            "note": f"已派给 {assignee_role_id}",
+            "depends_on": created.get("depends_on", []),
+        }
 
     return [list_my_team, create_task]
 

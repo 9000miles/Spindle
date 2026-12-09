@@ -1,5 +1,5 @@
 /** 任务详情：看验收标准、执行记录与产出；排队任务可放行，待确认任务可确认/驳回。 */
-import { useOutletContext, useParams } from 'react-router-dom'
+import { Link, useOutletContext, useParams } from 'react-router-dom'
 import { api, type Project, type ReviewDetail, type SupervisionDetail, type SupervisionDraft } from '../api'
 import { useAsync } from '../components/useAsync'
 import { Button, Crumb, ErrorNote, Panel, StatusDot } from '../components/ui'
@@ -271,6 +271,21 @@ export default function TaskDetailPage() {
               <div>
                 <span className="label">尝试次数</span>
                 <span>第 {task.attempt} 次{task.attempt > 1 ? '（失败后自动重试）' : ''}</span>
+              </div>
+              <div>
+                <span className="label">前置依赖</span>
+                {task.depends_on?.length ? (
+                  <span className="mono">
+                    {task.depends_on.map((dep, index) => (
+                      <span key={dep}>
+                        {index > 0 && '、'}
+                        <Link to={`/projects/${projectId}/tasks/${dep}`}>{dep}</Link>
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <span>—</span>
+                )}
               </div>
               <div><span className="label">创建时间</span><span className="mono">{readableTime(task.created_at)}</span></div>
               <div><span className="label">更新时间</span><span className="mono">{readableTime(task.updated_at)}</span></div>

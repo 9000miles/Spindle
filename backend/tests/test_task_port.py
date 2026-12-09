@@ -169,3 +169,36 @@ def test_reviewer_cannot_be_assignee(tmp_path: Path) -> None:
             assignee_role_id="writer",
             reviewer_role_id="writer",
         )
+
+
+def test_create_with_depends_on_builds_edges(tmp_path: Path) -> None:
+    """建任务时声明的依赖必须真的落到仓储，否则调度守门看不到屏障。"""
+    project_dir = _project(tmp_path)
+    port, dispatcher = _port(project_dir)
+    upstream = port.create(
+        title="上游", acceptance_criteria="x", assignee_role_id="lead",
+        reviewer_role_id="commander",
+    )
+    downstream = port.create(
+        title="下游", acceptance_criteria="x", assignee_role_id="writer",
+        reviewer_role_id="commander", depends_on=[upstream["id"]],
+    )
+    store = TaskStore(tmp_path / "state.db")
+    assert store.get("p1", downstream["id"]).depends_on == (upstream["id"],)
+    assert store.dependencies(downstream["id"]) == [upstream["id"]]
+    assert downstream["depends_on"] == [upstream["id"]]
+    assert dispatcher.dispatched[-1] == downstream["id"]
+
+
+def test_create_rejects_cross_project_dependency(tmp_path: Path) -> None:
+    """跨项目的任务 id 不能拿来挂依赖，仓储层拒掉、编排层原样抛错。"""
+    project_dir = _project(tmp_path)
+    port, _ = _port(project_dir)
+    other = TaskStore(tmp_path / "state.db").create(
+        project_id="p2", title="别的项目", acceptance_criteria="x"
+    )
+    with pytest.raises(t.TaskError):
+        port.create(
+            title="跨项目依赖", acceptance_criteria="x", assignee_role_id="writer",
+            reviewer_role_id="commander", depends_on=[other.id],
+        )

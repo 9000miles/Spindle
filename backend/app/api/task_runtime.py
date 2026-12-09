@@ -14,10 +14,13 @@ from app.api.chat import notify_task_escalated, publish
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
+from app.domain.task import Task
+from app.models import config as model_config
 from app.orchestrator.lessons import LessonService
 from app.orchestrator.review import ReviewService
 from app.orchestrator.supervision import SupervisionService
 from app.orchestrator.tasks import TaskPort
+from app.runtime import executor
 from app.scheduler.dispatcher import TaskDispatcher
 from app.storage.events import EventStore
 from app.storage.lessons import LessonStore
@@ -30,6 +33,37 @@ _REVIEWS: dict[str, ReviewService] = {}
 _SUPERVISIONS: dict[str, SupervisionService] = {}
 _LESSONS: dict[str, LessonService] = {}
 _GUARD = threading.Lock()
+
+
+def _default_role_runner(
+    *,
+    task: Task,
+    role_id: str,
+    role_model: str,
+    project_dir: Path,
+    home: Path,
+    on_event: Callable[[dict], None],
+    dispatch_port: object | None,
+) -> executor.TaskRun:
+    """默认跑角色端口：解析模型配置 + 跑角色。
+
+    组合模型接入层与 Agent 运行时，是唯一知道这两层的胶水；调度层只注入端口、
+    不认识它们。on_event/dispatch_port 调用时从调度层透传，SSE 增量与派活工具
+    不能固化在构造期，否则每次运行都会丢掉。
+    """
+    resolved = model_config.resolve(
+        home,
+        project_model=model_config.read_project_model_field(project_dir),
+        role_model=role_model,
+    )
+    return executor.run_task(
+        resolved,
+        project_dir=project_dir,
+        task=task,
+        role_id=role_id,
+        dispatch=dispatch_port,
+        on_event=on_event,
+    )
 
 
 def dispatcher_for(
@@ -79,6 +113,7 @@ def dispatcher_for(
             on_escalated=lambda task, reason: notify_task_escalated(
                 project_id, task=task, reason=reason
             ),
+            role_runner=_default_role_runner,
         )
         # 派活端口要拿 dispatcher 本身，只能在 dispatcher 建好之后回填
         if check_framework(project_dir)[0] == FRAMEWORK_VALID:

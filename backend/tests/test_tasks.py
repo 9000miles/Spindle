@@ -144,7 +144,10 @@ def test_dependency_blocks_ready(tmp_path: Path) -> None:
     second = _new(tmp_path, title="乙")
     store.transition(project_id="p1", task_id=first.id, target=t.ASSIGNED, actor_type="commander")
     store.transition(project_id="p1", task_id=second.id, target=t.ASSIGNED, actor_type="commander")
-    store.add_dependency(task_id=second.id, depends_on_task_id=first.id)
+    store.add_dependency(
+        project_id="p1", task_id=second.id, depends_on_task_id=first.id
+    )
+    assert store.get("p1", second.id).depends_on == (first.id,)
 
     assert [item.id for item in store.ready("p1")] == [first.id]
     for target in (t.RUNNING, t.SUBMITTED, t.REVIEWING, t.AWAITING_HUMAN, t.ACCEPTED):
@@ -156,11 +159,35 @@ def test_dependency_cycle_is_rejected(tmp_path: Path) -> None:
     store = _store(tmp_path)
     first = _new(tmp_path, title="甲")
     second = _new(tmp_path, title="乙")
-    store.add_dependency(task_id=second.id, depends_on_task_id=first.id)
+    store.add_dependency(
+        project_id="p1", task_id=second.id, depends_on_task_id=first.id
+    )
     with pytest.raises(t.TaskError):
-        store.add_dependency(task_id=first.id, depends_on_task_id=second.id)
+        store.add_dependency(
+            project_id="p1", task_id=first.id, depends_on_task_id=second.id
+        )
     with pytest.raises(t.TaskError):
-        store.add_dependency(task_id=first.id, depends_on_task_id=first.id)
+        store.add_dependency(
+            project_id="p1", task_id=first.id, depends_on_task_id=first.id
+        )
+
+
+def test_dependency_rejects_missing_or_cross_project(tmp_path: Path) -> None:
+    """任务 id 由模型给出，必须校验存在且同项目，否则能跨项目挂边污染 DAG。"""
+    store = _store(tmp_path)
+    task = _new(tmp_path)
+    with pytest.raises(t.TaskError):
+        store.add_dependency(
+            project_id="p1", task_id=task.id, depends_on_task_id="task_missing"
+        )
+    other = store.create(
+        project_id="p2", title="别的项目", acceptance_criteria="x"
+    )
+    with pytest.raises(t.TaskError):
+        store.add_dependency(
+            project_id="p1", task_id=task.id, depends_on_task_id=other.id
+        )
+    assert store.dependencies(task.id) == []
 
 
 def test_list_filters_by_state(tmp_path: Path) -> None:

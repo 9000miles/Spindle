@@ -144,6 +144,8 @@ export interface Task {
   dispatch_text: string
   summary: string
   artifact_paths: string[]
+  /** 前置任务 id；全部验收通过后本任务才起跑。 */
+  depends_on: string[]
   /** 派单人：总指挥或角色 id，取消任务时按它通知。 */
   dispatched_by: string
   /** 已尝试次数，从 1 起；失败自动重试会加一，用完才上报派单人。 */
