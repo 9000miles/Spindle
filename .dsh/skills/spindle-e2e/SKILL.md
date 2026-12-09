@@ -62,7 +62,6 @@ Playwright 自带 locator 自动等待、断言、截图、trace、重试，用�
   可断言的确定性路径并说明未覆盖段，不许跳过还声称全通过。
 
 ## 用例骨架（复制改造）
-
 ```ts
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
@@ -100,10 +99,18 @@ test('某项功能：真实交互', async ({ page }) => {
 
 1. 读本次改动涉及的页面代码，列出要走的业务流程主链和每一步的页面操作路径。
 2. 写/更新 `frontend/e2e/<功能>.spec.ts`（沿用本规范骨架），自带 seed 和断言。
-3. 启动前后端服务（若未启动），跑用例：`pnpm exec playwright test e2e/<功能>.spec.ts`。
+3. 启动前后端服务（若未启动），**只跑本次改动对应的 spec**：
+   `pnpm exec playwright test e2e/<功能>.spec.ts`。
 4. 断言全过 + 无失败截图，才算「验证通过」；失败先看 error-context/trace，修代码/用例再重跑。
 5. 在阶段汇报里给出：用例文件路径、运行命令、覆盖的业务步骤、期望结果。
 6. 提交用例文件、`playwright.config.ts`、`package.json`、`pnpm-lock.yaml` 进仓库。
+
+### 跑哪些用例（2026-12-09 用户纠正，必须遵守）
+
+- **改哪个功能就只跑对应的 spec**，一条命令几十秒到一分钟。默认不跑全量。
+- **全量只在三种时候跑**：提交前的大改动、跨功能重构、用户明确要求。
+- 不要因为「想确认没坏别的」就每次全量：全量 20 条串行 1.6 分钟，且大部分与本次改动无关。
+- 改动确实可能波及别的页面时，跑那几条相关 spec，而不是整个目录。
 
 ## 报告口径
 
