@@ -48,6 +48,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const [groupMembers, setGroupMembers] = useState<string[]>([])
   // 当前会话 id：进入已有会话从历史带出，首条消息后从发送结果带出；SSE 用它做归属过滤。
   const [sessionId, setSessionId] = useState<string | null>(null)
+  // 每跑完一轮 +1：用量条据此重拉快照（用量只有本轮结束才会变）。
+  const [usageRevision, setUsageRevision] = useState(0)
 
   const cursor = useRef(0)
   const bottom = useRef<HTMLDivElement | null>(null)
@@ -173,6 +175,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
         }
         setLive(EMPTY)
         setRunning(false)
+        setUsageRevision((value) => value + 1)
       } else if (event.type === 'chat.failed') {
         append({
           id: String(payload.message_id ?? event.id),
@@ -184,6 +187,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
         })
         setLive(EMPTY)
         setRunning(false)
+        setUsageRevision((value) => value + 1)
       }
     }
 
@@ -229,7 +233,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
 
   return {
     messages, live, running, draft, setDraft, loading, ready, error, model, connected, loadedType,
-    sessionName, setSessionName, groupMembers,
+    sessionName, setSessionName, groupMembers, sessionId, usageRevision,
     send, onKeyDown, bottom,
   }
 }

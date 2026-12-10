@@ -249,6 +249,22 @@ export interface ChatRun {
   status: string
 }
 
+/** 用量快照：对话页头部用量条的读数，四元组口径与落库一致。 */
+export interface UsageSnapshot {
+  token_in: number
+  token_out: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  total: number
+  window_limit: number
+  utilization_pct: number
+  /** normal 绿 / warning 黄 / critical 红，到线提醒压缩。 */
+  level: 'normal' | 'warning' | 'critical'
+  by_role: Record<string, number>
+  by_session: Record<string, number>
+  captured_at: string | null
+}
+
 /** 对话块：每个会话最近一条往来，供总指挥页一屏总览。 */
 export interface ConversationSummary {
   session_type: string
@@ -484,6 +500,12 @@ export const api = {
   listConversations: (projectId: string) =>
     request<{ conversations: ConversationSummary[] }>(
       `/api/projects/${projectId}/conversations`,
+    ),
+
+  /** 当前用量快照；带 sessionId 时只看该会话。 */
+  getUsage: (projectId: string, sessionId?: string | null) =>
+    request<UsageSnapshot>(
+      `/api/projects/${projectId}/usage${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''}`,
     ),
 
   sendMessage: (

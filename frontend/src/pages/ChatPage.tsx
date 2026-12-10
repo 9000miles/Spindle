@@ -5,6 +5,7 @@ import { api, type Organization, type Project, type RoleNode, type Task } from '
 import { useChatSession } from '../components/ChatSession'
 import { MessageStream } from '../components/MessageStream'
 import SidePanel from '../components/SidePanel'
+import UsageBar from '../components/UsageBar'
 import { RoleDrawer, TaskDrawer } from '../components/DetailDrawer'
 import { Button, ErrorNote, StatusDot } from '../components/ui'
 import { useAsync } from '../components/useAsync'
@@ -235,6 +236,7 @@ export default function ChatPage() {
           </nav>
         </div>
         <div className="chat-meta">
+          <UsageBar projectId={projectId} sessionId={session.sessionId} revision={session.usageRevision} />
           <span className="label mono">{session.model ?? '模型未配置'}</span>
           <span className={session.running ? 'run-state running' : 'run-state'} aria-live="polite">
             {session.running ? '运行中' : '空闲'}

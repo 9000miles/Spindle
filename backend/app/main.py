@@ -22,6 +22,7 @@ from app.api import models as models_api
 from app.api import organization as organization_api
 from app.api import tasks as tasks_api
 from app.api import projects as projects_api
+from app.api import usage as usage_api
 from app.api import proposals as proposals_api
 from app.api import task_runtime
 from app.api.deps import get_projects, get_settings
@@ -123,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(organization_api.router)
     app.include_router(chat_api.router)
     app.include_router(tasks_api.router)
+    app.include_router(usage_api.router)
     return app
 
 
