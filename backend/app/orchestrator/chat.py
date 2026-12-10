@@ -113,9 +113,15 @@ class ChatService:
         """后台线程主体：任何异常都要变成 chat.failed 事件与一条可见的助手消息。"""
         trace = _Trace()
         try:
+            # 会话级模型/档位由人在对话页当场选，压过三级配置；没选过就是 None
+            prefs = self._store.get_session(self._project_id, self._session_type)
+            session_model = prefs.model_override() if prefs else None
+            effort = prefs.reasoning_effort if prefs else None
             resolved = model_config.resolve(
                 self._home,
                 project_model=model_config.read_project_model_field(self._project_dir),
+                session_model=session_model,
+                effort=effort,
             )
             self._publish("chat.started", run_id, {"model": resolved.redacted()}, session_id)
 
@@ -131,7 +137,7 @@ class ChatService:
                 self._forward(run_id, event, session_id)
             proposal_id: str | None = None
             if self._session_type.startswith(GROUP_SESSION_PREFIX):
-                self._run_group(session_id, run_id, messages, resolved)
+                self._run_group(session_id, run_id, messages, resolved, session_model, effort)
                 return
             if self._session_type.startswith(ROLE_SESSION_PREFIX):
                 # 角色会话用角色自己的提示词，不能顶着总指挥人格回答。
@@ -152,6 +158,8 @@ class ChatService:
                     self._home,
                     project_model=model_config.read_project_model_field(self._project_dir),
                     role_model=(role.definition.get("model") if role else None) or "inherit",
+                    session_model=session_model,
+                    effort=effort,
                 )
                 text = executor.run_dialog(
                     resolved,
@@ -217,6 +225,8 @@ class ChatService:
         run_id: str,
         messages: list[BaseMessage],
         resolved: Any,
+        session_model: dict[str, str] | None = None,
+        effort: str | None = None,
     ) -> None:
         """群聊一轮：总指挥主持 → 每个被点名角色各回一条带署名的正文。
 
@@ -258,6 +268,8 @@ class ChatService:
                 self._home,
                 project_model=model_config.read_project_model_field(self._project_dir),
                 role_model=(role.definition.get("model") if role else None) or "inherit",
+                session_model=session_model,
+                effort=effort,
             )
             text = executor.run_dialog(
                 role_model,

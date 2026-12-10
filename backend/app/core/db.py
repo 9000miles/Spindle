@@ -30,14 +30,17 @@ CREATE TABLE IF NOT EXISTS change_proposals (
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-    id             TEXT PRIMARY KEY,
-    project_id     TEXT NOT NULL,
-    type           TEXT NOT NULL,
-    thread_id      TEXT,
-    status         TEXT NOT NULL DEFAULT 'idle',
-    name           TEXT,
-    created_at     TEXT NOT NULL,
-    last_active_at TEXT NOT NULL
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL,
+    type             TEXT NOT NULL,
+    thread_id        TEXT,
+    status           TEXT NOT NULL DEFAULT 'idle',
+    name             TEXT,
+    model_provider   TEXT,
+    model_name       TEXT,
+    reasoning_effort TEXT,
+    created_at       TEXT NOT NULL,
+    last_active_at   TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_project_type
     ON sessions (project_id, type);
@@ -163,6 +166,16 @@ CREATE TABLE IF NOT EXISTS lesson_decisions (
     created_at     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_lesson_decisions_project ON lesson_decisions (project_id);
+
+-- 思考档位探测结果缓存：每个 provider/model 探测一次，换模型自动重新探测。
+-- efforts 是逗号分隔的档位清单，空串表示该模型不支持思考档位。
+CREATE TABLE IF NOT EXISTS effort_probes (
+    provider    TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    efforts     TEXT NOT NULL,
+    probed_at   TEXT NOT NULL,
+    PRIMARY KEY (provider, model)
+);
 """
 
 
@@ -226,7 +239,12 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN dispatched_by TEXT NOT NULL DEFAULT 'commander'"
         )
-    # 会话隔离：老库的事件没有 session_id，补列后由新写入逐步填充；历史事件留空不归属任何会话。
+    # 会话级模型与思考档位：人在对话页当场选的，覆盖三级配置；空表示跟随默认。
+    session_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
+    for column in ("model_provider", "model_name", "reasoning_effort"):
+        if column not in session_columns:
+            conn.execute(f"ALTER TABLE sessions ADD COLUMN {column} TEXT")
+    # 老库的事件没有 session_id，补列后由新写入逐步填充；历史事件留空不归属任何会话。
     event_columns = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
     if "session_id" not in event_columns:
         conn.execute("ALTER TABLE events ADD COLUMN session_id TEXT")

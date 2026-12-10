@@ -106,6 +106,32 @@ export interface ModelSettings {
   providers: ProviderView[]
 }
 
+/** 会话级模型设置：当前生效值、会话覆盖、全局可选清单（来自 settings.yaml）。 */
+export interface SessionPrefs {
+  session_type: string
+  model: { provider: string; model: string; source: string }
+  /** null = 厂商默认档位。 */
+  reasoning_effort: string | null
+  /** 会话级覆盖；null = 跟随角色级/项目级/全局级配置。 */
+  override: { provider: string; model: string } | null
+  models: { provider: string; model: string }[]
+}
+
+/** 思考档位探测结果：efforts 为空表示该模型不支持思考档位。 */
+export interface EffortInfo {
+  provider: string
+  model: string
+  efforts: string[]
+  cached: boolean
+}
+
+/** PATCH 只改出现的字段；字段显式传 null 表示回默认。 */
+export interface SessionPrefsPatch {
+  provider?: string | null
+  model?: string | null
+  reasoning_effort?: string | null
+}
+
 export interface ModelTestResult {
   ok: boolean
   elapsed_ms?: number
@@ -500,6 +526,25 @@ export const api = {
   listConversations: (projectId: string) =>
     request<{ conversations: ConversationSummary[] }>(
       `/api/projects/${projectId}/conversations`,
+    ),
+
+  /** 会话级模型设置：当前生效模型、思考档位与会话覆盖。 */
+  getSessionPrefs: (projectId: string, sessionType: string) =>
+    request<SessionPrefs>(
+      `/api/projects/${projectId}/chat/settings?session_type=${encodeURIComponent(sessionType)}`,
+    ),
+
+  /** 改会话级模型设置；只传要改的字段，null 表示回默认。返回改后的完整设置。 */
+  updateSessionPrefs: (projectId: string, sessionType: string, patch: SessionPrefsPatch) =>
+    request<SessionPrefs>(
+      `/api/projects/${projectId}/chat/settings?session_type=${encodeURIComponent(sessionType)}`,
+      { method: 'PATCH', ...json(patch) },
+    ),
+
+  /** 该模型支持的思考档位；首次探测较慢（2~5 秒），前端要给 loading。 */
+  getSessionEfforts: (projectId: string, sessionType: string) =>
+    request<EffortInfo>(
+      `/api/projects/${projectId}/chat/settings/efforts?session_type=${encodeURIComponent(sessionType)}`,
     ),
 
   /** 当前用量快照；带 sessionId 时只看该会话。 */

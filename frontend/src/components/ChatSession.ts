@@ -1,6 +1,13 @@
 /** 一条对话会话的状态：历史、SSE 增量、发送。总指挥与角色共用，仅 sessionType 不同。 */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type ChatEvent, type ChatMessage, type TraceStep } from '../api'
+import {
+  api,
+  type ChatEvent,
+  type ChatMessage,
+  type SessionPrefs,
+  type SessionPrefsPatch,
+  type TraceStep,
+} from '../api'
 
 export interface ToolStep {
   name: string
@@ -39,7 +46,12 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const [loading, setLoading] = useState(true)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const [model, setModel] = useState<string | null>(null)
+  // 会话级模型设置：模型与档位的唯一真相源，选择器与发送都从它派生。
+  const [prefs, setPrefs] = useState<SessionPrefs | null>(null)
+  // 思考档位探测结果：null = 还没探过；failed = 探测失败（只能显示「默认」）。
+  const [efforts, setEfforts] = useState<string[] | null>(null)
+  const [effortsLoading, setEffortsLoading] = useState(false)
+  const [effortsFailed, setEffortsFailed] = useState(false)
   const [connected, setConnected] = useState(true)
   // load 完成时对应的会话类型；建群补发要靠它确认新会话已就绪，避免发到旧会话
   const [loadedType, setLoadedType] = useState<string | null>(null)
@@ -56,6 +68,8 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   membersRef.current = members
   // 当前请求的会话标识；快速切换时旧请求回来必须丢弃，否则消息和游标串到新会话
   const loadKey = useRef('')
+  // 档位探测的代号：换会话或换模型就 +1，迟到的旧响应直接丢弃。
+  const effortGen = useRef(0)
 
   const append = useCallback((message: ChatMessage) => {
     setMessages((current) =>
@@ -73,11 +87,18 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     setRunning(false)
     setError(null)
     setSessionId(null)
+    // 切会话时档位清单必须重探：不同会话可能用不同模型。
+    effortGen.current += 1
+    setEfforts(null)
+    setEffortsLoading(false)
+    setEffortsFailed(false)
     const stale = () => loadKey.current !== key
     try {
-      const [history, run] = await Promise.all([
+      const [history, run, prefsResult] = await Promise.all([
         api.getMessages(projectId, sessionType),
         api.getRun(projectId, sessionType),
+        // 设置拉取失败不该拖垮对话主流程，单独兜底。
+        api.getSessionPrefs(projectId, sessionType).catch(() => null),
       ])
       if (stale()) return
       setMessages(history.messages)
@@ -86,6 +107,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
       setSessionId(history.session_id)
       cursor.current = history.cursor
       setRunning(Boolean(run.run))
+      setPrefs(prefsResult)
     } catch (cause) {
       if (!stale()) setError(cause)
     } finally {
@@ -100,14 +122,40 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     void load()
   }, [load])
 
-  useEffect(() => {
-    api
-      .getProjectModel(projectId)
-      .then((value) =>
-        setModel(value.configured === false ? null : `${value.provider} / ${value.model}`),
-      )
-      .catch(() => setModel(null))
-  }, [projectId])
+  /** 保存会话级设置：后端返回改后的完整设置，直接替换 state。 */
+  const savePrefs = useCallback(
+    async (patch: SessionPrefsPatch) => {
+      const next = await api.updateSessionPrefs(projectId, sessionType, patch)
+      setPrefs(next)
+      // 换模型后档位清单必须重探，旧清单可能不适用。
+      if ('provider' in patch || 'model' in patch) {
+        effortGen.current += 1
+        setEfforts(null)
+        setEffortsLoading(false)
+        setEffortsFailed(false)
+      }
+      return next
+    },
+    [projectId, sessionType],
+  )
+
+  /** 懒加载思考档位：同一会话只探一次；探测失败只当「不支持」，不打扰主流程。 */
+  const loadEfforts = useCallback(async () => {
+    if (efforts !== null || effortsLoading) return
+    const gen = effortGen.current
+    setEffortsLoading(true)
+    try {
+      const info = await api.getSessionEfforts(projectId, sessionType)
+      if (gen !== effortGen.current) return
+      setEfforts(info.efforts)
+    } catch {
+      if (gen !== effortGen.current) return
+      setEfforts([])
+      setEffortsFailed(true)
+    } finally {
+      if (gen === effortGen.current) setEffortsLoading(false)
+    }
+  }, [efforts, effortsLoading, projectId, sessionType])
 
   useEffect(() => {
     if (!ready) return
@@ -227,8 +275,9 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   }
 
   return {
-    messages, live, running, draft, setDraft, loading, ready, error, model, connected, loadedType,
+    messages, live, running, draft, setDraft, loading, ready, error, connected, loadedType,
     sessionName, setSessionName, groupMembers, sessionId, usageRevision,
+    prefs, setPrefs, savePrefs, efforts, effortsLoading, effortsFailed, loadEfforts,
     send, onKeyDown,
   }
 }

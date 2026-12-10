@@ -138,6 +138,39 @@
 }
 .at-btn:hover { color: var(--text); border-color: var(--accent-deep); }
 
+/* 输入框下方常驻选择器：模型、思考档位。弹层沿用 .mention-pop 的视觉，只换锚点。 */
+.composer-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pref-pick { position: relative; }
+.pref-btn {
+  background: var(--ink3);
+  border: 1px solid var(--line);
+  color: var(--dim);
+  cursor: pointer;
+  padding: 2px 9px;
+  font-size: 11px;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pref-btn:hover { color: var(--text); border-color: var(--accent-deep); }
+.pref-pop {
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: 260px;
+  max-height: 320px;
+}
+.pref-group {
+  padding: 6px 8px 3px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+/* 供应商之间用细线分隔，第一组不画。 */
+.pref-grp + .pref-grp { border-top: 1px solid var(--line); margin-top: 3px; }
+.pref-note { padding: 6px 8px; font-size: 11px; color: var(--faint); }
+
 .chat-body { flex: 1; display: flex; min-height: 0; }
 .chat-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 

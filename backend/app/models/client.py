@@ -164,6 +164,10 @@ def to_chat_model(
 
     tags 不传就是空标签，老调用方无需改动；调用方传了四维标签则每轮调用自动入账。
     """
+    extra: dict[str, Any] = {}
+    # 只在人显式选了档位时才传：空值等于让厂商用它自己的默认，别替厂商决定。
+    if model.effort:
+        extra["reasoning_effort"] = model.effort
     return SpindleChatOpenAI(
         model=model.model,
         base_url=model.base_url,
@@ -173,6 +177,7 @@ def to_chat_model(
         usage_tags=tags or UsageTags(),
         # 自定义 base_url 下 langchain 默认不开流式 usage，显式打开才能记到 token。
         stream_usage=True,
+        **extra,
     )
 
 

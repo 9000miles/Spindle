@@ -1,7 +1,7 @@
 /** 工作台：唯一主工作界面。默认与总指挥对话，从组织/任务钻入角色或群聊，面包屑返回。 */
 import { useEffect, useRef, useState } from 'react'
 import { useOutletContext, useParams } from 'react-router-dom'
-import { api, type Organization, type Project, type RoleNode, type Task } from '../api'
+import { api, type Organization, type Project, type RoleNode, type SessionPrefs, type Task } from '../api'
 import { useChatSession } from '../components/ChatSession'
 import { MessageStream } from '../components/MessageStream'
 import SidePanel from '../components/SidePanel'
@@ -9,7 +9,12 @@ import UsageBar from '../components/UsageBar'
 import { RoleDrawer, TaskDrawer } from '../components/DetailDrawer'
 import { Button, ErrorNote, StatusDot } from '../components/ui'
 import { useAsync } from '../components/useAsync'
+import { useDismiss } from '../components/useDismiss'
 import './chat.css'
+
+/** 思考档位的中文名；null 是「默认」，即不显式指定、交给厂商。 */
+const EFFORT_LABEL: Record<string, string> = { low: '低', medium: '中', high: '高', max: '最高' }
+const effortLabel = (value: string | null) => (value ? EFFORT_LABEL[value] ?? value : '默认')
 
 /** 进入对话的入口：角色来自组织/任务；群聊来自对话块（已建群）。 */
 interface Target {
@@ -37,6 +42,12 @@ export default function ChatPage() {
   const [renaming, setRenaming] = useState(false)
   const [nameDraft, setNameDraft] = useState('')
   const [nameError, setNameError] = useState('')
+  // 输入框下方的两个常驻选择器：模型、思考档位。
+  const [modelOpen, setModelOpen] = useState(false)
+  const [effortOpen, setEffortOpen] = useState(false)
+  const [prefError, setPrefError] = useState('')
+  const modelRef = useRef<HTMLDivElement>(null)
+  const effortRef = useRef<HTMLDivElement>(null)
 
   const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
   const roles = (org.data?.roles ?? []).filter((role) => role.type !== 'commander')
@@ -50,6 +61,56 @@ export default function ChatPage() {
   // 首轮群聊把被 @ 的成员传给后端落库；后续轮次后端从首条消息读，不再重复传。
   const sendMembers = target?.groupId && !groupCreated ? target.members ?? [] : []
   const session = useChatSession(projectId, sessionType, sendMembers)
+
+  // 两个弹层都点外面或按 Esc 收起；用各自的 root 判断「点在外面」。
+  useDismiss(() => setModelOpen(false), { active: modelOpen, root: modelRef })
+  useDismiss(() => setEffortOpen(false), { active: effortOpen, root: effortRef })
+
+  const prefs: SessionPrefs | null = session.prefs
+  // 全局可选清单按 provider 分组，弹层按组渲染。
+  const modelsByProvider = new Map<string, string[]>()
+  for (const item of prefs?.models ?? []) {
+    const list = modelsByProvider.get(item.provider) ?? []
+    list.push(item.model)
+    modelsByProvider.set(item.provider, list)
+  }
+  const currentModel = prefs?.model.model ?? null
+  const currentProvider = prefs?.model.provider ?? null
+
+  const pickModel = async (provider: string, model: string) => {
+    setModelOpen(false)
+    if (provider === currentProvider && model === currentModel) return
+    try {
+      setPrefError('')
+      await session.savePrefs({ provider, model })
+    } catch (cause) {
+      setPrefError(cause instanceof Error ? cause.message : '切换模型失败')
+    }
+  }
+
+  const pickEffort = async (value: string | null) => {
+    setEffortOpen(false)
+    if (value === (prefs?.reasoning_effort ?? null)) return
+    try {
+      setPrefError('')
+      await session.savePrefs({ reasoning_effort: value })
+    } catch (cause) {
+      setPrefError(cause instanceof Error ? cause.message : '切换思考档位失败')
+    }
+  }
+
+  const toggleEffort = () => {
+    const next = !effortOpen
+    setEffortOpen(next)
+    setModelOpen(false)
+    // 首次打开才探测，避免进页面就等 2~5 秒。
+    if (next) void session.loadEfforts()
+  }
+
+  const toggleModel = () => {
+    setModelOpen((value) => !value)
+    setEffortOpen(false)
+  }
 
   // 建群那一轮 target 尚未生效，不能直接 send（会发到旧会话）；记下内容与目标会话，等新会话加载完成后补发。
   const pendingSend = useRef<{ type: string; text: string } | null>(null)
@@ -65,6 +126,13 @@ export default function ChatPage() {
       void session.send(pending.text)
     }
   }, [sessionType, session.loadedType, session.running, session.send])
+
+  // 切会话时收起两个弹层，避免停留在上一会话的模型/档位列表上。
+  useEffect(() => {
+    setModelOpen(false)
+    setEffortOpen(false)
+    setPrefError('')
+  }, [sessionType])
 
   const enterRole = (role: RoleNode, from: 'org' | 'task' = 'org') => {
     setDrawer(null)
@@ -237,7 +305,6 @@ export default function ChatPage() {
         </div>
         <div className="chat-meta">
           <UsageBar projectId={projectId} sessionId={session.sessionId} revision={session.usageRevision} />
-          <span className="label mono">{session.model ?? '模型未配置'}</span>
           <span className={session.running ? 'run-state running' : 'run-state'} aria-live="polite">
             {session.running ? '运行中' : '空闲'}
           </span>
@@ -299,11 +366,94 @@ export default function ChatPage() {
               </div>
             ) : null}
             <div className="composer-foot">
-              <span className="label">
+              <div className="composer-tools">
                 <button className="at-btn" onClick={() => setMentionOpen((value) => !value)} aria-label="选择角色开群聊">@</button>
-                {picked.length ? `已选 ${picked.length} 个角色 · ` : ''}
-                Enter 发送 · Shift+Enter 换行 · 中断 / 附件（即将支持）
-              </span>
+                <div className="pref-pick" ref={modelRef}>
+                  <button
+                    className="pref-btn mono"
+                    aria-label="选择模型"
+                    aria-expanded={modelOpen}
+                    aria-haspopup="listbox"
+                    onClick={toggleModel}
+                  >
+                    {currentModel ?? '模型未配置'}
+                  </button>
+                  {modelOpen ? (
+                    <div className="mention-pop pref-pop" role="listbox" aria-label="选择模型">
+                      <div className="mention-title">模型（按供应商分组）</div>
+                      {[...modelsByProvider].map(([provider, models]) => (
+                        <div className="pref-grp" key={provider}>
+                          <div className="pref-group">{provider}</div>
+                          {models.map((model) => (
+                            <button
+                              key={`${provider}/${model}`}
+                              role="option"
+                              aria-selected={provider === currentProvider && model === currentModel}
+                              className={
+                                provider === currentProvider && model === currentModel ? 'opt picked' : 'opt'
+                              }
+                              onClick={() => void pickModel(provider, model)}
+                            >
+                              <span>{model}</span>
+                              <span className="mono">
+                                {provider === currentProvider && model === currentModel ? '✓ 当前' : ''}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ))}
+                      {modelsByProvider.size === 0 ? <div className="pref-note">没有可选模型</div> : null}
+                    </div>
+                  ) : null}
+                </div>
+                <div className="pref-pick" ref={effortRef}>
+                  <button
+                    className="pref-btn mono"
+                    aria-label="选择思考档位"
+                    title="思考档位"
+                    aria-expanded={effortOpen}
+                    aria-haspopup="listbox"
+                    onClick={toggleEffort}
+                  >
+                    {effortLabel(prefs?.reasoning_effort ?? null)}
+                  </button>
+                  {effortOpen ? (
+                    <div className="mention-pop pref-pop" role="listbox" aria-label="选择思考档位">
+                      <div className="mention-title">思考档位</div>
+                      {session.effortsLoading ? <div className="pref-note">正在探测该模型支持的档位…</div> : null}
+                      <button
+                        role="option"
+                        aria-selected={!prefs?.reasoning_effort}
+                        className={!prefs?.reasoning_effort ? 'opt picked' : 'opt'}
+                        onClick={() => void pickEffort(null)}
+                      >
+                        <span>默认</span>
+                        <span className="mono">交给厂商</span>
+                      </button>
+                      {session.efforts?.map((effort) => (
+                        <button
+                          key={effort}
+                          role="option"
+                          aria-selected={prefs?.reasoning_effort === effort}
+                          className={prefs?.reasoning_effort === effort ? 'opt picked' : 'opt'}
+                          onClick={() => void pickEffort(effort)}
+                        >
+                          <span>{effortLabel(effort)}</span>
+                          <span className="mono">{effort}</span>
+                        </button>
+                      ))}
+                      {!session.effortsLoading && !session.effortsFailed && session.efforts?.length === 0 ? (
+                        <div className="pref-note">该模型不支持思考档位</div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+                {prefError ? <span className="rename-error">{prefError}</span> : null}
+                <span className="label">
+                  {picked.length ? `已选 ${picked.length} 个角色 · ` : ''}
+                  Enter 发送 · Shift+Enter 换行 · 中断 / 附件（即将支持）
+                </span>
+              </div>
               <Button variant="primary" onClick={() => void sendWithGroup()} disabled={session.running || !session.draft.trim()}>
                 发送
               </Button>

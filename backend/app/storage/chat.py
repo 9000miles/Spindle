@@ -93,6 +93,37 @@ class ChatStore:
             raise ChatError("会话读取失败")
         return session
 
+    def set_prefs(
+        self,
+        project_id: str,
+        session_type: str,
+        *,
+        provider: str | None,
+        model: str | None,
+        effort: str | None,
+    ) -> Session:
+        """写会话级模型与思考档位；传空值表示回到跟随三级配置。
+
+        只更新已有会话：还没发过消息就没有会话，先在对话页发一条再改设置也不迟。
+        """
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                """UPDATE sessions
+                   SET model_provider = ?, model_name = ?, reasoning_effort = ?
+                   WHERE project_id = ? AND type = ?""",
+                (provider, model, effort, project_id, session_type),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        if not cursor.rowcount:
+            raise ChatError("会话不存在，先发一条消息再调整设置")
+        session = self.get_session(project_id, session_type)
+        if session is None:  # pragma: no cover - 刚更新过
+            raise ChatError("会话读取失败")
+        return session
+
     def add_message(
         self,
         *,
@@ -222,6 +253,7 @@ class ChatStore:
 
 
 def _row_to_session(row: sqlite3.Row) -> Session:
+    keys = row.keys()
     return Session(
         id=row["id"],
         project_id=row["project_id"],
@@ -229,7 +261,10 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         status=row["status"],
         created_at=row["created_at"],
         last_active_at=row["last_active_at"],
-        name=row["name"] if "name" in row.keys() else None,
+        name=row["name"] if "name" in keys else None,
+        model_provider=row["model_provider"] if "model_provider" in keys else None,
+        model_name=row["model_name"] if "model_name" in keys else None,
+        reasoning_effort=row["reasoning_effort"] if "reasoning_effort" in keys else None,
     )
 
 

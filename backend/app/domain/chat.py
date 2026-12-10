@@ -24,9 +24,22 @@ MESSAGE_KINDS = (KIND_USER, KIND_ASSISTANT, KIND_SYSTEM)
 # 单条消息最多存多少字；超出截断，避免一条巨型输出把库撑大
 CONTENT_LIMIT = 40000
 
+# OpenAI 标准的思考档位取值；具体模型支持哪几档由运行时探测决定，不在这里写死清单
+EFFORT_LEVELS = ("low", "medium", "high", "max")
+
 
 class ChatError(ValueError):
     """对话相关的用户可见错误。"""
+
+
+def normalize_effort(value: str | None) -> str | None:
+    """校验思考档位：空值表示跟随厂商默认，其余必须落在标准取值内。"""
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    if text not in EFFORT_LEVELS:
+        raise ChatError(f"未知的思考档位：{value}（可选 {' / '.join(EFFORT_LEVELS)}）")
+    return text
 
 
 @dataclass(frozen=True)
@@ -38,6 +51,16 @@ class Session:
     created_at: str
     last_active_at: str
     name: str | None = None
+    # 会话级模型与思考档位：人在对话页当场选的，覆盖三级配置；空表示跟随默认。
+    model_provider: str | None = None
+    model_name: str | None = None
+    reasoning_effort: str | None = None
+
+    def model_override(self) -> dict[str, str] | None:
+        """转成 model_config 认识的覆盖结构；没选过返回 None 表示跟随三级配置。"""
+        if not self.model_provider or not self.model_name:
+            return None
+        return {"provider": self.model_provider, "model": self.model_name}
 
 
 @dataclass(frozen=True)

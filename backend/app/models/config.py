@@ -46,6 +46,8 @@ class ResolvedModel:
     api_key: str
     model: str
     source: str
+    # 思考档位由会话显式选择时才带；空表示不传，交给厂商默认
+    effort: str | None = None
 
     def redacted(self) -> dict[str, Any]:
         """对外视图：密钥只报是否已配，绝不回传内容。"""
@@ -55,6 +57,7 @@ class ResolvedModel:
             "base_url": self.base_url,
             "source": self.source,
             "has_key": bool(self.api_key.strip()),
+            "reasoning_effort": self.effort,
         }
 
 
@@ -180,8 +183,14 @@ def resolve(
     home: Path,
     project_model: Any = None,
     role_model: Any = None,
+    session_model: Any = None,
+    effort: str | None = None,
 ) -> ResolvedModel:
-    """按角色 > 项目 > 全局解析出一次调用的最终参数。"""
+    """按角色 > 项目 > 全局解析出一次调用的最终参数。
+
+    session_model 是人在对话页当场选的 provider/model，压过三级配置：人临时
+    改这一轮用哪个模型，比静态配置更该生效。effort 只由会话显式选择时传入。
+    """
     raw = load_raw(home)
     provider, model = _default_spec(raw)
     source = "global"
@@ -195,6 +204,11 @@ def resolve(
     if role_override is not None:
         provider, model = _apply_override(provider, model, role_override, "role")
         source = "role"
+
+    session_override = parse_override(session_model, provider)
+    if session_override is not None:
+        provider, model = _apply_override(provider, model, session_override, "session")
+        source = "session"
 
     config = _provider_config(raw, provider)
     if not model:
@@ -212,6 +226,7 @@ def resolve(
         api_key=config.api_key,
         model=model,
         source=source,
+        effort=effort or None,
     )
 
 

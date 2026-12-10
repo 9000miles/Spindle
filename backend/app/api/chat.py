@@ -25,10 +25,13 @@ from app.domain.chat import (
     ChatError,
     new_run_id,
     normalize_content,
+    normalize_effort,
     normalize_session_type,
 )
 from app.domain.project_service import ProjectService
 from app.domain.task import RETRY_LIMIT, Task
+from app.models import config as model_config
+from app.models import effort as effort_probe
 from app.orchestrator.chat import ChatService
 from app.orchestrator.proposals import ProposalService
 from app.orchestrator.runs import ActiveRuns, RunBusy
@@ -379,6 +382,154 @@ def list_conversations(
     """对话块总览：每个会话最近一条往来，供总指挥页一屏看清所有角色线程。"""
     projects.get(project_id)
     return {"conversations": ChatStore(settings.state_db).summaries(project_id)}
+
+
+class SessionPrefsBody(BaseModel):
+    """会话设置补丁：字段不出现＝不改，显式传 null＝回到跟随默认。"""
+
+    provider: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+
+
+def _session_prefs(
+    project_id: str,
+    session_type: str,
+    project_dir: Path,
+    settings: Settings,
+    store: ChatStore,
+) -> dict[str, Any]:
+    """会话当前生效的模型与档位；没发过消息时按三级配置算，前端也能先看后发。"""
+    session = store.get_session(project_id, session_type)
+    override = session.model_override() if session else None
+    effort = session.reasoning_effort if session else None
+    project_model = model_config.read_project_model_field(project_dir)
+    try:
+        resolved = model_config.resolve(
+            settings.home,
+            project_model=project_model,
+            session_model=override,
+            effort=effort,
+        )
+        current: dict[str, Any] = {
+            "provider": resolved.provider,
+            "model": resolved.model,
+            "source": resolved.source,
+        }
+    except model_config.ModelNotConfigured as exc:
+        # 模型没配好不该挡住设置面板：照样回可选项，让人当场选一个能用的
+        current = {"provider": "", "model": "", "source": "unconfigured", "error": str(exc)}
+    raw = model_config.load_raw(settings.home)
+    return {
+        "session_type": session_type,
+        "model": current,
+        "reasoning_effort": effort,
+        "override": override,
+        "models": [
+            {"provider": item["name"], "model": name}
+            for item in model_config.describe(settings.home)["providers"]
+            for name in item["models"]
+        ],
+        "default": raw.get("default") or {},
+    }
+
+
+def _known_models(home: Path) -> set[tuple[str, str]]:
+    """工作区配置里登记过的 (provider, model)；不在册的不让选，避免写进调不通的组合。"""
+    return {
+        (item["name"], name)
+        for item in model_config.describe(home)["providers"]
+        for name in item["models"]
+    }
+
+
+@router.get("/api/projects/{project_id}/chat/settings")
+def get_chat_settings(
+    project_id: str,
+    session_type: str = SESSION_COMMANDER,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """对话页输入框旁的选择器读这个：当前生效模型、档位与可选模型清单。"""
+    project_dir = projects.resolve_dir(project_id)
+    return _session_prefs(
+        project_id,
+        normalize_session_type(session_type),
+        project_dir,
+        settings,
+        ChatStore(settings.state_db),
+    )
+
+
+@router.patch("/api/projects/{project_id}/chat/settings")
+def update_chat_settings(
+    project_id: str,
+    body: SessionPrefsBody,
+    session_type: str = SESSION_COMMANDER,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """改当前会话用的模型与思考档位；下一轮对话生效，不影响别的会话。
+
+    provider 与 model 必须成对出现：只换 provider 会留下别家厂商的模型 id。
+    """
+    project_dir = projects.resolve_dir(project_id)
+    session_type = normalize_session_type(session_type)
+    store = ChatStore(settings.state_db)
+    session = store.get_session(project_id, session_type)
+    if session is None:
+        raise ChatError("会话不存在，先发一条消息再调整设置")
+
+    # 没传 provider/model 就保留原值；显式传 null 才是清空回默认
+    provider = session.model_provider if "provider" not in body.model_fields_set else body.provider
+    model = session.model_name if "model" not in body.model_fields_set else body.model
+    if (provider is None) != (model is None):
+        raise ChatError("provider 与 model 必须同时给或同时清空")
+    if provider and model:
+        if (provider, model) not in _known_models(settings.home):
+            raise ChatError(f"模型 {provider} / {model} 不在工作区配置里")
+
+    effort = (
+        session.reasoning_effort
+        if "reasoning_effort" not in body.model_fields_set
+        else normalize_effort(body.reasoning_effort)
+    )
+    store.set_prefs(
+        project_id, session_type, provider=provider, model=model, effort=effort
+    )
+    return _session_prefs(project_id, session_type, project_dir, settings, store)
+
+
+@router.get("/api/projects/{project_id}/chat/settings/efforts")
+def get_chat_efforts(
+    project_id: str,
+    session_type: str = SESSION_COMMANDER,
+    refresh: bool = False,
+    projects: ProjectService = Depends(get_projects),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """当前会话这个模型支持哪些思考档位：现场探测一次并缓存，换模型自动重探。"""
+    project_dir = projects.resolve_dir(project_id)
+    session_type = normalize_session_type(session_type)
+    store = ChatStore(settings.state_db)
+    session = store.get_session(project_id, session_type)
+    resolved = model_config.resolve(
+        settings.home,
+        project_model=model_config.read_project_model_field(project_dir),
+        session_model=session.model_override() if session else None,
+    )
+    try:
+        efforts, cached = effort_probe.efforts_for(
+            settings.state_db, resolved, refresh=refresh
+        )
+    except effort_probe.EffortProbeFailed as exc:
+        raise ChatError(str(exc)) from exc
+    return {
+        "provider": resolved.provider,
+        "model": resolved.model,
+        "efforts": efforts,
+        "cached": cached,
+    }
 
 
 @router.get("/api/projects/{project_id}/events/stream")
