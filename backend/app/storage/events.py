@@ -33,18 +33,29 @@ class EventStore:
         task_id: str | None = None,
         payload: dict[str, Any] | None = None,
         reason: str | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
+        parent_span_id: str | None = None,
+        role_id: str | None = None,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        cache_read_tokens: int = 0,
+        cache_write_tokens: int = 0,
     ) -> dict[str, Any]:
         """写一条事件并返回它（含自增 id，前端拿它当游标）。
 
         session_id 标记归属会话；前端 SSE 据此过滤，不再靠 run_id 反推。
+        trace/span/role/tokens 是可观测字段，可选参数，旧调用不传也能写。
         """
         stamp = now_iso()
         conn = init_db(self._db_path)
         try:
             cursor = conn.execute(
                 """INSERT INTO events
-                   (project_id, session_id, task_id, run_id, type, actor_type, actor_id, reason, payload, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (project_id, session_id, task_id, run_id, type, actor_type, actor_id, reason,
+                    payload, created_at, trace_id, span_id, parent_span_id, role_id,
+                    tokens_in, tokens_out, cache_read_tokens, cache_write_tokens)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     project_id,
                     session_id,
@@ -56,6 +67,14 @@ class EventStore:
                     reason,
                     json.dumps(payload or {}, ensure_ascii=False),
                     stamp,
+                    trace_id,
+                    span_id,
+                    parent_span_id,
+                    role_id,
+                    tokens_in,
+                    tokens_out,
+                    cache_read_tokens,
+                    cache_write_tokens,
                 ),
             )
             conn.commit()
@@ -71,6 +90,14 @@ class EventStore:
             "run_id": run_id,
             "payload": payload or {},
             "created_at": stamp,
+            "trace_id": trace_id,
+            "span_id": span_id,
+            "parent_span_id": parent_span_id,
+            "role_id": role_id,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
+            "cache_read_tokens": cache_read_tokens,
+            "cache_write_tokens": cache_write_tokens,
         }
 
     def after(self, project_id: str, last_id: int, limit: int = REPLAY_LIMIT) -> list[dict[str, Any]]:
@@ -140,6 +167,14 @@ def _row_to_event(row: sqlite3.Row) -> dict[str, Any]:
         "run_id": row["run_id"],
         "payload": _load(row["payload"]),
         "created_at": row["created_at"],
+        "trace_id": row["trace_id"],
+        "span_id": row["span_id"],
+        "parent_span_id": row["parent_span_id"],
+        "role_id": row["role_id"],
+        "tokens_in": row["tokens_in"],
+        "tokens_out": row["tokens_out"],
+        "cache_read_tokens": row["cache_read_tokens"],
+        "cache_write_tokens": row["cache_write_tokens"],
     }
 
 

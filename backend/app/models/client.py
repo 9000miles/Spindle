@@ -1,6 +1,7 @@
 """模型调用出口：把解析好的模型配置变成可调用的 Chat 模型，并提供试连。
 
 换厂商只改配置里的 base_url 与模型 id；这里统一走 OpenAI 兼容协议。
+每次调用统一在模型接入层登记 token 四元组 + 四维标签，调用方不需要关心记账。
 """
 
 from __future__ import annotations
@@ -8,14 +9,49 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from langchain_core.outputs import ChatGenerationChunk
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
+from langchain_core.messages import BaseMessage
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
+from pydantic import Field
 
 from app.models.config import ResolvedModel
+from app.models.usage import (
+    TokenUsage,
+    UsageTags,
+    parse_token_usage,
+    record_usage,
+)
 
 PING_TIMEOUT = 20.0
 # 角色运行一轮可能产出很长的工具调用参数，试连的短超时不适用
 CHAT_TIMEOUT = 120.0
+
+
+def _first_usage(result: ChatResult) -> dict[str, Any] | None:
+    """从一次调用的返回里取 usage：优先消息上的 usage_metadata，再退回 llm_output。
+
+    非流式 invoke 与 deepagents 的流式调用都会把 usage 挂在消息上；llm_output 是
+    OpenAI 原生 usage 的兜底位置，两个地方都看，确保不漏记。
+    """
+    for generation in result.generations:
+        message = getattr(generation, "message", None)
+        metadata = getattr(message, "usage_metadata", None)
+        if isinstance(metadata, dict):
+            return metadata
+    output = result.llm_output
+    if isinstance(output, dict):
+        for key in ("token_usage", "usage"):
+            value = output.get(key)
+            if isinstance(value, dict):
+                return value
+    return None
+
+
+def _record(result: ChatResult, tags: UsageTags, model: str) -> None:
+    """把一次调用的 usage 解析成四元组并记账；没有 usage 时记全 0，不漏账。"""
+    usage = parse_token_usage(_first_usage(result))
+    record_usage(usage, tags, model=model)
 
 
 class SpindleChatOpenAI(ChatOpenAI):
@@ -25,6 +61,9 @@ class SpindleChatOpenAI(ChatOpenAI):
     思维链丢掉，前端就看不到模型在想什么。这里只做一件事：把每个增量块里的
     reasoning_content 挂回 additional_kwargs，交给上层事件流转发。
     """
+
+    # 四维归属标签由调用方经 to_chat_model 传入；采集点留在模型接入层内部。
+    usage_tags: UsageTags = Field(default_factory=UsageTags)
 
     def _convert_chunk_to_generation_chunk(
         self,
@@ -40,6 +79,28 @@ class SpindleChatOpenAI(ChatOpenAI):
             generation.message.additional_kwargs["reasoning_content"] = reasoning
         return generation
 
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        _record(result, self.usage_tags, self.model_name)
+        return result
+
+    async def _agenerate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        result = await super()._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        _record(result, self.usage_tags, self.model_name)
+        return result
+
 
 def _reasoning_delta(chunk: dict) -> str:
     """取一个流式块里的思维链增量；不同厂商字段位置略有差异。"""
@@ -54,14 +115,22 @@ def _reasoning_delta(chunk: dict) -> str:
     return ""
 
 
-def to_chat_model(model: ResolvedModel, timeout: float = CHAT_TIMEOUT) -> SpindleChatOpenAI:
-    """按解析结果构造 Chat 模型；运行时与试连共用这一处，避免两套参数。"""
+def to_chat_model(
+    model: ResolvedModel,
+    timeout: float = CHAT_TIMEOUT,
+    tags: UsageTags | None = None,
+) -> SpindleChatOpenAI:
+    """按解析结果构造 Chat 模型；运行时与试连共用这一处，避免两套参数。
+
+    tags 不传就是空标签，老调用方无需改动；调用方传了四维标签则每轮调用自动入账。
+    """
     return SpindleChatOpenAI(
         model=model.model,
         base_url=model.base_url,
         api_key=model.api_key,
         timeout=timeout,
         temperature=0.2,
+        usage_tags=tags or UsageTags(),
     )
 
 

@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api import chat as chat_api
+from app.api import doctor as doctor_api
 from app.api import fs as fs_api
 from app.api import models as models_api
 from app.api import organization as organization_api
@@ -111,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     app.include_router(projects_api.router)
+    app.include_router(doctor_api.router)
     app.include_router(proposals_api.router)
     app.include_router(models_api.router)
     app.include_router(fs_api.router)

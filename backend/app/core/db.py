@@ -67,17 +67,25 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS idx_runs_project ON runs (project_id, status);
 
 CREATE TABLE IF NOT EXISTS events (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id TEXT NOT NULL,
-    session_id TEXT,
-    task_id    TEXT,
-    run_id     TEXT,
-    type       TEXT NOT NULL,
-    actor_type TEXT NOT NULL,
-    actor_id   TEXT,
-    reason     TEXT,
-    payload    TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id        TEXT NOT NULL,
+    session_id        TEXT,
+    task_id           TEXT,
+    run_id            TEXT,
+    type              TEXT NOT NULL,
+    actor_type        TEXT NOT NULL,
+    actor_id          TEXT,
+    reason            TEXT,
+    payload           TEXT NOT NULL DEFAULT '{}',
+    created_at        TEXT NOT NULL,
+    trace_id          TEXT,
+    span_id           TEXT,
+    parent_span_id    TEXT,
+    role_id           TEXT,
+    tokens_in         INTEGER NOT NULL DEFAULT 0,
+    tokens_out        INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_events_project ON events (project_id, id);
 
@@ -193,8 +201,19 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             "ALTER TABLE tasks ADD COLUMN dispatched_by TEXT NOT NULL DEFAULT 'commander'"
         )
     # 会话隔离：老库的事件没有 session_id，补列后由新写入逐步填充；历史事件留空不归属任何会话。
-    if "session_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(events)")}:
+    event_columns = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
+    if "session_id" not in event_columns:
         conn.execute("ALTER TABLE events ADD COLUMN session_id TEXT")
+    # 老库缺事件可观测字段时逐列补上：文本列缺省留空，token 计数按 0 补，
+    # 历史事件没有观测数据，用 0 表示「未记录」而不是伪造数值。
+    for column in ("trace_id", "span_id", "parent_span_id", "role_id"):
+        if column not in event_columns:
+            conn.execute(f"ALTER TABLE events ADD COLUMN {column} TEXT")
+    for column in ("tokens_in", "tokens_out", "cache_read_tokens", "cache_write_tokens"):
+        if column not in event_columns:
+            conn.execute(
+                f"ALTER TABLE events ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+            )
     # 老库的 path_locks 主键只有 path，跨项目同名路径会串锁。锁是运行态临时数据，
     # 进程重启本就该重新申请，重建表即可，不迁移旧锁记录。
     lock_pk = {row["name"]: row["pk"] for row in conn.execute("PRAGMA table_info(path_locks)")}

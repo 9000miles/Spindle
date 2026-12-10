@@ -21,15 +21,20 @@ from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission
 
+from app.domain.path_rules import write_permissions as _write_permissions
 from app.models.client import to_chat_model
 from app.models.config import ResolvedModel
 
 # 一轮运行最多几次模型调用；超过视为不收敛，明确失败而不是无限烧 token
 MAX_STEPS = 12
 # 只读工具：总指挥用这一组，写一律走提案
-READ_TOOLS = ["ls", "read_file", "glob", "grep"]
-# 执行角色在只读之外再放开写，写哪儿由 role.yaml 的 boundaries.write 决定
-WRITE_TOOLS = [*READ_TOOLS, "write_file", "edit_file"]
+from app.domain.permissions import READ_TOOLS as _READ_TOOLS
+from app.domain.permissions import WRITE_TOOLS as _WRITE_TOOLS
+
+# 门卫是工具名的唯一真相源；这里保留 list 形态供运行时组装工具集。
+# deepagents 要求工具集里必须有 read_file，可写角色也要带上它。
+READ_TOOLS = list(_READ_TOOLS)
+WRITE_TOOLS = list(_READ_TOOLS) + [t for t in _WRITE_TOOLS if t not in _READ_TOOLS]
 
 EventSink = Callable[[dict[str, Any]], None]
 
@@ -74,35 +79,14 @@ def build_agent(
 
 
 def write_permissions(write_paths: Sequence[str]) -> list[FilesystemPermission]:
-    """把角色写边界翻译成权限规则。
-
-    deepagents 的规则是「第一条命中即生效，全不命中则放行」，所以必须
-    先列允许的边界，最后用 deny `/**` 兜底；顺序反过来会全部被拒。
-    """
-    rules: list[FilesystemPermission] = []
-    for raw in write_paths:
-        pattern = _virtual_pattern(raw)
-        if pattern is not None:
-            rules.append(
-                FilesystemPermission(operations=["write"], paths=[pattern], mode="allow")
-            )
-    rules.append(FilesystemPermission(operations=["write"], paths=["/**"], mode="deny"))
-    return rules
+    """把角色写边界翻译成权限规则；实际规则生成收拢在领域层 path_rules。"""
+    return _write_permissions(write_paths)
 
 
 def _virtual_pattern(raw: str) -> str | None:
-    """把 `docs/**` 这类写边界转成虚拟路径模式；越界或绝对路径直接丢弃。"""
-    cleaned = raw.replace("\\", "/").strip()
-    if not cleaned or cleaned.startswith("/") or ".." in cleaned.split("/"):
-        return None
-    # 盘符开头的写法（C:/x）同样是绝对路径
-    if len(cleaned) > 1 and cleaned[1] == ":":
-        return None
-    # 目录型边界（docs/）只匹配目录本身，必须加 /** 才能覆盖子文件。
-    # brace 语法让一个规则同时允许目录与整棵子树，且不改变 already-glob 的边界。
-    directory = cleaned.endswith("/")
-    pattern = f"/{cleaned.strip('/')}"
-    return f"{pattern}{{,/**}}" if directory else pattern
+    """兼容旧的单测导入；模式生成以领域层 path_rules 为准。"""
+    rules = _write_permissions([raw])
+    return rules[0].paths[0] if len(rules) > 1 else None
 
 
 def run(
