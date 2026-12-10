@@ -8,6 +8,7 @@ bootstrap 阶段 .spindle/ 尚未创建，项目级库无从谈起；拆库留�
 from __future__ import annotations
 
 import sqlite3
+from collections import OrderedDict
 from pathlib import Path
 
 SCHEMA = """
@@ -165,12 +166,37 @@ CREATE INDEX IF NOT EXISTS idx_lesson_decisions_project ON lesson_decisions (pro
 """
 
 
+# 每个库留一个常驻连接。SQLite 在最后一个连接关闭时会删掉 -wal 文件，下个连接
+# 又要重建它；事件流逐 token 写入，这个「建了又删」的循环每次约 130ms，把推送压到
+# 7 条/秒（模型输出看起来一个字一个字往外崩）。留一个不关闭的空闲连接即可消掉它，
+# 实测单条写入从 135ms 降到 2ms。锚点只占位，不查数据。
+_anchors: OrderedDict[Path, sqlite3.Connection] = OrderedDict()
+# 只留少量锚点：测试会为每个用例建临时库，不设上限会攒下几百个连接不释放。
+_ANCHOR_LIMIT = 4
+
+
+def _anchor(db_path: Path) -> None:
+    existing = _anchors.pop(db_path, None)
+    if existing is not None:
+        _anchors[db_path] = existing
+        return
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("SELECT 1").fetchone()
+    _anchors[db_path] = conn
+    while len(_anchors) > _ANCHOR_LIMIT:
+        _, evicted = _anchors.popitem(last=False)
+        evicted.close()
+
+
 def connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    _anchor(db_path)
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    # WAL 让读写不互相阻塞，单进程也受益；事务保持短小
-    conn.execute("PRAGMA journal_mode=WAL")
+    # journal_mode=WAL 存在库文件里，锚点已设过；synchronous 是每连接设置，必须重设
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
