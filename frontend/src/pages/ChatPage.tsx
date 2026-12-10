@@ -48,6 +48,7 @@ export default function ChatPage() {
   const [prefError, setPrefError] = useState('')
   const modelRef = useRef<HTMLDivElement>(null)
   const effortRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLDivElement>(null)
 
   const org = useAsync<Organization>(() => api.getOrganization(projectId), [projectId])
   const roles = (org.data?.roles ?? []).filter((role) => role.type !== 'commander')
@@ -62,9 +63,11 @@ export default function ChatPage() {
   const sendMembers = target?.groupId && !groupCreated ? target.members ?? [] : []
   const session = useChatSession(projectId, sessionType, sendMembers)
 
-  // 两个弹层都点外面或按 Esc 收起；用各自的 root 判断「点在外面」。
+  // 浮层统一点外面或按 Esc 收起；用各自的 root 判断「点在外面」。
   useDismiss(() => setModelOpen(false), { active: modelOpen, root: modelRef })
   useDismiss(() => setEffortOpen(false), { active: effortOpen, root: effortRef })
+  // @ 成员列表的 root 取整个输入区而非弹层本身：点输入框是在改 @ 后的筛选词，不该误收起。
+  useDismiss(() => setMentionOpen(false), { active: mentionOpen, root: composerRef })
 
   const prefs: SessionPrefs | null = session.prefs
   // 全局可选清单按 provider 分组，弹层按组渲染。
@@ -332,7 +335,7 @@ export default function ChatPage() {
             loading={session.loading}
             blank={blank}
           />
-          <div className="composer">
+          <div className="composer" ref={composerRef}>
             <ErrorNote error={session.error} />
             <textarea
               value={session.draft}
