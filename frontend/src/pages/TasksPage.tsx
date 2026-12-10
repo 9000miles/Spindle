@@ -97,7 +97,7 @@ export default function TasksPage() {
           <Button onClick={() => setShowDone((value) => !value)} aria-pressed={showDone}>
             {showDone ? '隐藏已完成' : '显示已完成'}
           </Button>
-          <Link to={`/projects/${projectId}/lessons`}><Button>经验审核</Button></Link>
+          <Link to={`/projects/${projectId}/proposals`}><Button>经验审核</Button></Link>
           <Link to={`/projects/${projectId}`}><Button>回对话</Button></Link>
         </div>
       </header>

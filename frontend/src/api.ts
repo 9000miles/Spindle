@@ -35,6 +35,17 @@ export interface ProposalSummary {
 
 export interface ProposalDetail extends ProposalSummary {
   files: { path: string; content: string }[]
+  /** 经验处置提案才有：逐条可编辑的经验条目。 */
+  entries: LessonEntry[]
+}
+
+/** 经验处置提案的一条经验：原文可改、去向可选。 */
+export interface LessonEntry {
+  candidate_id: string
+  role_id: string
+  task_id: string
+  target: LessonTarget
+  text: string
 }
 
 export interface RoleNode {
@@ -342,6 +353,13 @@ export const api = {
     request<ProposalDetail>(`/api/proposals/${id}`, {
       method: 'PATCH',
       ...json({ files }),
+    }),
+
+  /** 经验处置提案：保存人对每条经验原文与去向的编辑。 */
+  editProposalEntries: (id: string, entries: LessonEntry[]) =>
+    request<ProposalDetail>(`/api/proposals/${id}/entries`, {
+      method: 'PATCH',
+      ...json({ entries }),
     }),
 
   approveProposal: (id: string) =>

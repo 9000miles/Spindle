@@ -15,10 +15,12 @@ from app.domain.proposal import (
     STATUS_APPROVED,
     STATUS_FAILED,
     STATUS_REJECTED,
+    TYPE_LESSON_DISPOSAL,
     Proposal,
     ProposalError,
 )
 from app.domain.project import ProjectError
+from app.orchestrator.lesson_disposal import apply_lesson_disposal
 from app.storage.proposals import ProposalStore
 
 
@@ -45,10 +47,9 @@ class ProposalService:
         """生成提案：先算 diff 再入库，diff 是审批页的主要依据。"""
         if type not in PROPOSAL_TYPES:
             raise ProposalError(f"未知提案类型：{type}")
-
-        pending = self._store.pending_for_project(project_id)
-        if pending is not None:
-            raise ProposalError(f"项目已有待审批提案 {pending.id}，请先处理")
+        # shortcut: 多提案可共存，仅框架提案要求 files 非空，lesson_disposal 走专用入口
+        if type != TYPE_LESSON_DISPOSAL and not files:
+            raise ProposalError("提案必须包含至少一个文件变更")
 
         changes = _to_changes(files)
         diff = render_diff(self._project_dir, changes)
@@ -67,6 +68,30 @@ class ProposalService:
         diff = render_diff(self._project_dir, changes)
         return self._store.replace_files(proposal_id, files, diff)
 
+    def create_lesson_disposal(
+        self,
+        project_id: str,
+        entries: list[dict],
+        reason: str,
+        created_by: str = "role",
+    ) -> Proposal:
+        """经验处置提案：files 为空，diff 只作占位，真正内容在 entries。"""
+        if not entries:
+            raise ProposalError("经验处置提案必须包含至少一条条目")
+        return self._store.create(
+            project_id=project_id,
+            type=TYPE_LESSON_DISPOSAL,
+            files_raw=[],
+            reason=reason,
+            diff="",
+            created_by=created_by,
+            entries=entries,
+        )
+
+    def edit_entries(self, proposal_id: str, entries: list[dict]) -> Proposal:
+        """人逐条改文字/去向；编辑后原样落盘，不重算 diff。"""
+        return self._store.replace_entries(proposal_id, entries)
+
     def reject(self, proposal_id: str, *, decided_by: str, reason: str | None = None) -> Proposal:
         return self._store.set_status(
             proposal_id, STATUS_REJECTED, decided_by=decided_by, error=reason
@@ -78,7 +103,10 @@ class ProposalService:
         self._store.set_status(proposal_id, STATUS_APPROVED, decided_by=decided_by)
 
         try:
-            apply_changes(self._project_dir, proposal.to_changes())
+            if proposal.type == TYPE_LESSON_DISPOSAL:
+                apply_lesson_disposal(self._project_dir, proposal.entries)
+            else:
+                apply_changes(self._project_dir, proposal.to_changes())
         except (ProjectError, ValueError, OSError) as exc:
             # 已批准但落盘失败：记下原因，人可重新发起修复提案
             return self._store.set_status(proposal_id, STATUS_FAILED, error=str(exc))

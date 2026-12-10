@@ -59,10 +59,15 @@ def test_create_proposal_has_diff_and_pending(service: ProposalService) -> None:
     assert len(proposal.files) == 3
 
 
-def test_only_one_pending_proposal_per_project(service: ProposalService) -> None:
-    service.create(project_id="demo", type="framework_create", files=FILES, reason="首次")
-    with pytest.raises(ProposalError, match="待审批"):
-        service.create(project_id="demo", type="framework_create", files=FILES, reason="再次")
+def test_multiple_pending_proposals_coexist(service: ProposalService) -> None:
+    """同项目多份提案共存：审批页各自独立，不再互相阻塞。"""
+    first = service.create(project_id="demo", type="framework_create", files=FILES, reason="首次")
+    second = service.create(project_id="demo", type="framework_create", files=FILES, reason="再次")
+    assert first.id != second.id
+    # 同一秒创建的两条 created_at 相同，排序不保证先后，只断言集合与数量
+    pending = service._store.list_for_project("demo", "pending")
+    assert len(pending) == 2
+    assert {p.id for p in pending} == {first.id, second.id}
 
 
 def test_unknown_type_rejected(service: ProposalService) -> None:

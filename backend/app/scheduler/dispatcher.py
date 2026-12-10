@@ -26,27 +26,23 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from app.bootstrap.schema import MEMORY_FILE, Framework, FrameworkError, load_framework
+from app.bootstrap.schema import Framework, load_framework
 from app.domain.task import (
     DISPATCH_NOW,
     DISPATCH_PIGGYBACK,
     DISPATCH_REMEMBER,
-    ACCEPTED,
     ASSIGNED,
-    AWAITING_HUMAN,
     BLOCKED,
     CANCELLED,
     RETRY_DELAY_SECONDS,
-    REVIEWING,
     REWORK,
     RUNNING,
     SUBMITTED,
-    TASK_KIND_MEMORY_UPDATE,
     TERMINAL,
     Task,
     TaskError,
 )
-from app.domain.lesson import normalize_candidate_content
+from app.domain.lesson import TARGET_ROLE_MEMORY, TARGETS, normalize_candidate_content
 from app.scheduler.retry import RetryMixin
 from app.storage.events import EventStore
 from app.storage.lessons import LessonStore
@@ -62,6 +58,8 @@ EscalatedHook = Callable[[Task, str], None]
 # 调度层只依赖领域层 Task，返回值按鸭子类型用（只需 submitted/summary/... 属性），
 # 不 import 运行时类型，避免调度层反向依赖模型接入层与 Agent 运行时。
 RoleRunner = Callable[..., Any]
+# 经验处置提案端口：调度层只传全量条目与理由，去重由 API 层的 port 实现
+ProposalPort = Callable[[list[dict], str], None]
 
 
 class DispatcherError(RuntimeError):
@@ -88,6 +86,7 @@ class TaskDispatcher(RetryMixin):
         on_submitted: SubmittedHook | None = None,
         on_escalated: EscalatedHook | None = None,
         dispatch_port: Any | None = None,
+        proposal_port: ProposalPort | None = None,
         role_runner: RoleRunner,
         retry_delay: float = RETRY_DELAY_SECONDS,
     ) -> None:
@@ -105,6 +104,8 @@ class TaskDispatcher(RetryMixin):
         self._on_escalated = on_escalated
         # 角色派活端口：由 API 层注入编排层的 TaskPort，调度层不认识它，只往下传
         self._dispatch_port = dispatch_port
+        # 经验处置提案端口：提交后把候选原文交给 API 层建提案
+        self._proposal_port = proposal_port
         self._retry_delay = retry_delay
         self._running: dict[str, str] = {}  # task_id -> run_id
         self._role_running: dict[str, str] = {}  # role_id -> task_id，同角色串行：只跑一条
@@ -365,12 +366,7 @@ class TaskDispatcher(RetryMixin):
                 )
             self._publish(self._project_id, "task.started", run_id, {"task_id": task.id})
 
-            # 记忆更新只写目标角色自己的 MEMORY.md，与 runtime/memory_update.py:49 保持一致；
-            # 不能用角色的 write boundaries（那是任务产物的写边界，会放行别的路径）。
-            if task.kind == TASK_KIND_MEMORY_UPDATE:
-                write_paths = [f".spindle/roles/{task.assignee_role_id}/{MEMORY_FILE}"]
-            else:
-                write_paths = _write_paths(role.definition)
+            write_paths = _write_paths(role.definition)
             if write_paths:
                 acquired = self._locks.acquire(
                     project_id=self._project_id,
@@ -431,6 +427,7 @@ class TaskDispatcher(RetryMixin):
                 {"task_id": task.id, "summary": turn.summary},
             )
             # 经验候选先落库再记事件：审核页靠库里的候选工作，事件只是通知。
+            entries: list[dict] = []
             for raw in turn.lesson_candidates:
                 if self._lessons is None:
                     break
@@ -455,35 +452,35 @@ class TaskDispatcher(RetryMixin):
                     self._project_id, "lesson.proposed", run_id,
                     {"task_id": task.id, "candidate_id": candidate.id, "content": content},
                 )
-            if task.kind == TASK_KIND_MEMORY_UPDATE:
-                # 审核已由人对经验候选做完，记忆更新跳过检查/人确认；状态机不允许
-                # submitted 直接到 accepted，故走合法的两跳（不触发任何验收回调）。
-                self._tasks.transition(
-                    project_id=self._project_id,
-                    task_id=task.id,
-                    target=REVIEWING,
-                    actor_type="system",
-                    reason="记忆更新免检",
+                entries.append(
+                    {
+                        "candidate_id": candidate.id,
+                        "role_id": task.assignee_role_id or "",
+                        "task_id": task.id,
+                        "target": (
+                            candidate.suggested_target
+                            if candidate.suggested_target in TARGETS
+                            else TARGET_ROLE_MEMORY
+                        ),
+                        "text": content,
+                    }
                 )
-                self._tasks.transition(
-                    project_id=self._project_id,
-                    task_id=task.id,
-                    target=AWAITING_HUMAN,
-                    actor_type="system",
-                    reason="记忆更新免检",
-                )
-                self._tasks.transition(
-                    project_id=self._project_id,
-                    task_id=task.id,
-                    target=ACCEPTED,
-                    actor_type="system",
-                    reason="记忆更新已写入",
-                )
-                self._publish(
-                    self._project_id, "task.accepted", run_id,
-                    {"task_id": task.id, "decided_by": "system"},
-                )
-            elif self._on_submitted is not None:
+            if entries and self._proposal_port is not None:
+                # 建提案失败只是漏一份待审清单，不能把已提交的任务拖回 blocked
+                try:
+                    self._proposal_port(entries, f"任务 {task.title} 的经验处置")
+                except Exception as exc:  # noqa: BLE001 - 端口来自 API 层，失败记事件即可
+                    self._events.append(
+                        project_id=self._project_id,
+                        type="proposal.failed",
+                        task_id=task.id,
+                        reason=f"经验处置提案创建失败：{exc}",
+                    )
+                    self._publish(
+                        self._project_id, "proposal.failed", run_id,
+                        {"task_id": task.id, "reason": str(exc)},
+                    )
+            if self._on_submitted is not None:
                 submitted = self._tasks.get(self._project_id, task.id) or task
                 try:
                     self._on_submitted(submitted)
@@ -566,9 +563,6 @@ class TaskDispatcher(RetryMixin):
             self._project_id, "task.blocked", run_id,
             {"task_id": task.id, "reason": reason},
         )
-        # 记忆更新是一次性写入，失败由经验审核重试（候选保持 proposed），不进调度层的重试链。
-        if moved.kind == TASK_KIND_MEMORY_UPDATE:
-            return
         self._retry_or_escalate(moved.id, reason)
 
     def _finish(self, task_id: str) -> None:

@@ -44,7 +44,7 @@ class LessonService:
         home: Path,
         project_id: str,
         project_dir: Path,
-        memory_update_port: Callable[..., str],
+        memory_update_port: Callable[..., str] | None = None,
         publish=None,
     ) -> None:
         self._lessons = lessons
@@ -139,7 +139,9 @@ class LessonService:
         path.write_text(existing.rstrip() + entry, encoding="utf-8")
 
     def _run_memory_update(self, candidate: dict[str, Any], reason: str) -> str:
-        """交给调度层起一次记忆更新任务，写边界由调度层锁在目标角色 MEMORY.md。"""
+        """记忆更新任务链已移除；此路径仅旧 decide 接口可能走到，明确报错。"""
+        if self._memory_update_port is None:
+            raise LessonServiceError("角色记忆写入已改走经验处置提案，请通过提案审批")
         return self._memory_update_port(
             role_id=candidate["role_id"],
             content=candidate["content"],

@@ -77,3 +77,24 @@
   border-left: 1px solid var(--line);
   padding-left: 10px;
 }
+
+/* 经验处置：逐条原文 + 去向，沿用 file-edit 的输入框基调。 */
+.lesson-entry {
+  padding: 12px 0;
+  border-top: 1px solid var(--line2);
+}
+.lesson-entry:first-of-type {
+  border-top: none;
+}
+.lesson-entry-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.lesson-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}

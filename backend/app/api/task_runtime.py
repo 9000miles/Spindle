@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,24 +14,20 @@ from app.api.chat import notify_task_escalated, publish
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
-from app.domain.task import (
-    ACCEPTED,
-    ASSIGNED,
-    BLOCKED,
-    CANCELLED,
-    Task,
-    TASK_KIND_MEMORY_UPDATE,
-)
+from app.domain.proposal import STATUS_PENDING, TYPE_LESSON_DISPOSAL
+from app.domain.task import Task
 from app.models import config as model_config
 from app.orchestrator.lessons import LessonService
+from app.orchestrator.proposals import ProposalService
 from app.orchestrator.review import ReviewService
 from app.orchestrator.supervision import SupervisionService
 from app.orchestrator.tasks import TaskPort
-from app.runtime import executor, memory_update
+from app.runtime import executor
 from app.scheduler.dispatcher import TaskDispatcher
 from app.storage.events import EventStore
 from app.storage.lessons import LessonStore
 from app.storage.locks import PathLocks
+from app.storage.proposals import ProposalStore
 from app.storage.reviews import ReviewStore
 from app.storage.tasks import TaskStore
 
@@ -64,17 +59,6 @@ def _default_role_runner(
         project_model=model_config.read_project_model_field(project_dir),
         role_model=role_model,
     )
-    if task.kind == TASK_KIND_MEMORY_UPDATE:
-        # 复用字段避免加专用列：dispatch_text 存经验原文，acceptance_criteria 存审核理由。
-        result = memory_update.run_memory_update(
-            resolved,
-            project_dir=project_dir,
-            role_id=role_id,
-            content=task.dispatch_text,
-            reason=task.acceptance_criteria,
-            on_event=on_event,
-        )
-        return executor.TaskRun(submitted=True, summary=result, lesson_candidates=[])
     return executor.run_task(
         resolved,
         project_dir=project_dir,
@@ -119,6 +103,21 @@ def dispatcher_for(
             publish=publish_sink,
             on_settled=release_ready,
         )
+
+        proposal_store = ProposalStore(settings.state_db)
+        proposal_service = ProposalService(proposal_store, project_dir)
+
+        def proposal_port(entries: list[dict], reason: str) -> None:
+            """经验候选转成待审提案；已进 pending 提案的 candidate 不重复提交。"""
+            pending = proposal_store.list_for_project(project_id, STATUS_PENDING)
+            known: set[str] = set()
+            for item in pending:
+                if item.type == TYPE_LESSON_DISPOSAL:
+                    known.update(e.candidate_id for e in item.entries)
+            fresh = [e for e in entries if e.get("candidate_id") not in known]
+            if fresh:
+                proposal_service.create_lesson_disposal(project_id, fresh, reason)
+
         dispatcher = TaskDispatcher(
             tasks=tasks,
             locks=PathLocks(settings.state_db),
@@ -132,6 +131,7 @@ def dispatcher_for(
             on_escalated=lambda task, reason: notify_task_escalated(
                 project_id, task=task, reason=reason
             ),
+            proposal_port=proposal_port,
             role_runner=_default_role_runner,
         )
         # 派活端口要拿 dispatcher 本身，只能在 dispatcher 建好之后回填
@@ -141,42 +141,6 @@ def dispatcher_for(
             )
         release_holder.append(dispatcher.release_ready)
 
-        def memory_update_port(role_id: str, content: str, reason: str) -> str:
-            """把经验应用封成一条记忆更新任务并同步等它写完，返回真实 run_id。"""
-            task = tasks.create(
-                project_id=project_id,
-                title=f"记忆更新：{role_id}",
-                acceptance_criteria=reason,  # 复用：存审核理由（不新增专用列）
-                assignee_role_id=role_id,
-                reviewer_role_id=None,
-                dispatch_text=content,  # 复用：存经验原文（不新增专用列）
-                dispatched_by="commander",
-                kind=TASK_KIND_MEMORY_UPDATE,
-            )
-            assigned = tasks.transition(
-                project_id=project_id, task_id=task.id, target=ASSIGNED,
-                actor_type="system", reason="经验审核通过，写入角色记忆",
-            )
-            dispatcher.dispatch(assigned)
-            # shortcut: 同步轮询等终态，是为保持「先应用再落决策」的同步语义；
-            # 记忆更新改为事件驱动时再去掉这段忙等。
-            deadline = time.monotonic() + 120.0
-            while time.monotonic() < deadline:
-                moved = tasks.get(project_id, task.id)
-                if moved is not None and moved.state in (ACCEPTED, BLOCKED, CANCELLED):
-                    if moved.state != ACCEPTED:
-                        raise RuntimeError(f"记忆更新任务未成功：{moved.state}")
-                    # publish 不落 task_id 到事件表，按 payload 里的 task_id 找 task.started。
-                    for event in events.after(project_id, 0):
-                        if (
-                            event["type"] == "task.started"
-                            and event["payload"].get("task_id") == task.id
-                        ):
-                            return event["run_id"] or task.id
-                    return task.id
-                time.sleep(0.05)
-            raise RuntimeError("记忆更新任务等待超时")
-
         lesson_service = LessonService(
             lessons=lessons,
             events=events,
@@ -184,7 +148,6 @@ def dispatcher_for(
             project_id=project_id,
             project_dir=project_dir,
             publish=publish_sink,
-            memory_update_port=memory_update_port,
         )
         supervision = SupervisionService(
             tasks=tasks,

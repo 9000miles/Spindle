@@ -1,10 +1,16 @@
-/** 提案详情：看 diff，批准或驳回。批准后由确定性代码落盘。 */
+/** 提案详情：框架类看 diff；经验处置类逐条编辑原文与去向。批准后由确定性代码落盘。 */
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api } from '../api'
+import { api, type LessonEntry, type LessonTarget } from '../api'
 import { useAsync } from '../components/useAsync'
 import { Button, Crumb, ErrorNote, Panel, StatusDot } from '../components/ui'
 import './proposal.css'
+
+const TARGET_TEXT: Record<LessonTarget, string> = {
+  role_memory: '存角色记忆',
+  project_lesson: '存项目教训',
+  discard: '丢弃',
+}
 
 export default function ProposalPage() {
   const { projectId = '', proposalId = '' } = useParams()
@@ -20,6 +26,8 @@ export default function ProposalPage() {
   const [actionError, setActionError] = useState<unknown>(null)
   // 编辑态：按 path 保存人改过的内容；未打开编辑时为 null。
   const [editing, setEditing] = useState<Record<string, string> | null>(null)
+  // 经验处置提案的逐条编辑态：一进入就带出原文与去向，人可改后可选项。
+  const [entryEdits, setEntryEdits] = useState<LessonEntry[] | null>(null)
 
   // 同一路由组件在 proposalId 变化时复用实例，必须手动清掉上一个提案的处理状态。
   useEffect(() => {
@@ -28,7 +36,15 @@ export default function ProposalPage() {
     setNote(null)
     setActionError(null)
     setEditing(null)
+    setEntryEdits(null)
   }, [proposalId])
+
+  // 数据到达后初始化经验条目编辑态；只在当前提案首次加载时做一次。
+  useEffect(() => {
+    if (data?.type === 'lesson_disposal' && entryEdits === null) {
+      setEntryEdits(data.entries.map((entry) => ({ ...entry })))
+    }
+  }, [data, entryEdits])
 
   async function decide(approve: boolean) {
     setAction(approve ? 'approve' : 'reject')
@@ -69,6 +85,25 @@ export default function ProposalPage() {
     }
   }
 
+  /** 经验处置提案：先保存逐条编辑，再批准落盘。 */
+  async function saveEntriesAndApply() {
+    if (!entryEdits) return
+    setAction('edit-apply')
+    setActionError(null)
+    setNote(null)
+    try {
+      await api.editProposalEntries(proposalId, entryEdits)
+      await api.approveProposal(proposalId)
+      setDecided(true)
+      setNote('已保存修改并应用')
+      reload()
+    } catch (cause) {
+      setActionError(cause)
+    } finally {
+      setAction(null)
+    }
+  }
+
   function openEditor() {
     if (!data) return
     setNote(null)
@@ -76,8 +111,15 @@ export default function ProposalPage() {
     setEditing(Object.fromEntries(data.files.map((file) => [file.path, file.content])))
   }
 
+  const isLesson = data?.type === 'lesson_disposal'
   const pending = data?.status === 'pending'
   const busy = action !== null
+  // 经验处置提案有未保存的改动时，「保存并应用」优先；未进入编辑态则直接批准。
+  const entriesDirty = entryEdits !== null && data?.entries !== undefined &&
+    entryEdits.some((entry, index) => {
+      const original = data.entries[index]
+      return !original || entry.text !== original.text || entry.target !== original.target
+    })
 
   return (
     <>
@@ -95,7 +137,30 @@ export default function ProposalPage() {
         </div>
         <div className="page-actions">
           {data ? <StatusDot status={data.status} /> : null}
-          {pending && editing ? (
+          {isLesson && pending ? (
+            <>
+              <Button
+                variant="danger"
+                disabled={busy || decided}
+                onClick={() => decide(false)}
+              >
+                {action === 'reject' ? '驳回中…' : decided ? '已处理' : '驳回'}
+              </Button>
+              {entriesDirty ? (
+                <Button variant="primary" disabled={busy} onClick={saveEntriesAndApply}>
+                  {action === 'edit-apply' ? '保存并应用中…' : '保存并应用'}
+                </Button>
+              ) : (
+                <Button
+                  variant="primary"
+                  disabled={busy || decided}
+                  onClick={() => decide(true)}
+                >
+                  {action === 'approve' ? '应用中…' : decided ? '已处理' : '批准并应用'}
+                </Button>
+              )}
+            </>
+          ) : pending && editing ? (
             <>
               <Button disabled={busy} onClick={() => setEditing(null)}>
                 放弃编辑
@@ -140,6 +205,59 @@ export default function ProposalPage() {
         <p className="empty">载入中…</p>
       ) : !data ? (
         <p className="empty">提案不存在或已被删除</p>
+      ) : isLesson ? (
+        <>
+          <div className="prop-info">
+            <span className="label">经验处置</span>
+            <span className="label mono">{data.created_at.slice(0, 19).replace('T', ' ')}</span>
+            <span className="label mono">{data.created_by}</span>
+            <span className="label">{data.entries.length} 条经验</span>
+          </div>
+
+          <Panel title="逐条处置">
+            <p className="prop-hint">逐条修改经验文字并选择去向；点「保存并应用」后落盘。</p>
+            {entryEdits?.map((entry, index) => (
+              <div key={`${entry.candidate_id}-${index}`} className="lesson-entry">
+                <div className="lesson-entry-head">
+                  <span className="label mono">#{index + 1} · {entry.role_id}</span>
+                  <span className="label mono">任务 {entry.task_id}</span>
+                </div>
+                <textarea
+                  aria-label={`经验 ${index + 1} 原文`}
+                  className="file-edit"
+                  value={entry.text}
+                  onChange={(event) =>
+                    setEntryEdits((current) =>
+                      current ? current.map((item, i) =>
+                        i === index ? { ...item, text: event.target.value } : item) : current,
+                    )
+                  }
+                  spellCheck={false}
+                  rows={5}
+                  disabled={!pending}
+                />
+                <label className="lesson-target">
+                  <span className="label">去向</span>
+                  <select
+                    aria-label={`经验 ${index + 1} 去向`}
+                    value={entry.target}
+                    onChange={(event) =>
+                      setEntryEdits((current) =>
+                        current ? current.map((item, i) =>
+                          i === index ? { ...item, target: event.target.value as LessonTarget } : item) : current,
+                      )
+                    }
+                    disabled={!pending}
+                  >
+                    {(Object.keys(TARGET_TEXT) as LessonTarget[]).map((value) => (
+                      <option key={value} value={value}>{TARGET_TEXT[value]}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ))}
+          </Panel>
+        </>
       ) : (
         <>
           <div className="prop-info">

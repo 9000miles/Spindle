@@ -21,6 +21,8 @@ from app.domain.proposal import (
     STATUS_REJECTED,
     Proposal,
     ProposalError,
+    entries_from_json,
+    entries_to_json,
     new_proposal_id,
     parse_files,
 )
@@ -44,15 +46,21 @@ class ProposalStore:
         reason: str,
         diff: str,
         created_by: str,
+        entries: list[dict] | None = None,
     ) -> Proposal:
         files = parse_files(files_raw)
         if not reason.strip():
             raise ProposalError("提案必须写明理由")
         proposal_id = new_proposal_id()
         created_at = now_iso()
-        payload = json.dumps(
-            {"reason": reason.strip(), "files": _files_json(files)}, ensure_ascii=False
-        )
+        payload_data: dict[str, Any] = {
+            "reason": reason.strip(),
+            "files": _files_json(files),
+        }
+        if entries is not None:
+            # 条目按人给的原样存进 payload，模型不参与改写
+            payload_data["entries"] = entries_to_json(entries)
+        payload = json.dumps(payload_data, ensure_ascii=False)
 
         conn = self._connect()
         try:
@@ -127,6 +135,28 @@ class ProposalStore:
             conn.close()
         return self.get(proposal_id)
 
+    def replace_entries(self, proposal_id: str, entries: list[dict]) -> Proposal:
+        """人逐条编辑经验处置提案；只改待审批提案，原 payload 留档追溯。"""
+        proposal = self.get(proposal_id)
+        if proposal.status != STATUS_PENDING:
+            raise ProposalError(f"提案当前状态是 {proposal.status}，不能编辑")
+        conn = self._connect()
+        try:
+            conn.execute(
+                """UPDATE change_proposals
+                   SET edited_payload = ?, edited_at = ?
+                   WHERE id = ?""",
+                (
+                    json.dumps({"entries": entries_to_json(entries)}, ensure_ascii=False),
+                    now_iso(),
+                    proposal_id,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return self.get(proposal_id)
+
     def set_status(
         self,
         proposal_id: str,
@@ -172,6 +202,8 @@ def _row_to_proposal(row: sqlite3.Row) -> Proposal:
         files = parse_files(source.get("files"))
     except ProposalError as exc:
         raise ProposalError(f"提案 {row['id']} 的文件内容损坏：{exc}") from exc
+    entries_raw = source.get("entries")
+    entries = entries_from_json(entries_raw) if entries_raw else ()
     return Proposal(
         id=row["id"],
         project_id=row["project_id"],
@@ -186,6 +218,7 @@ def _row_to_proposal(row: sqlite3.Row) -> Proposal:
         decided_by=row["decided_by"],
         decided_at=row["decided_at"],
         error=row["error"],
+        entries=entries,
     )
 
 

@@ -122,14 +122,16 @@ def test_reject_keeps_disk_clean(client: TestClient, tmp_path: Path) -> None:
     assert not (tmp_path / "workspace" / "projects" / "demo" / ".spindle").exists()
 
 
-def test_second_pending_proposal_rejected(client: TestClient) -> None:
-    _create(client)
-    response = client.post(
+def test_second_pending_proposal_allowed(client: TestClient) -> None:
+    """多提案共存：同项目再建一份也成功，列表两条都能看到。"""
+    first = _create(client)
+    second = client.post(
         "/api/projects/demo/proposals",
         json={"type": "framework_create", "files": _files(), "reason": "再来一次"},
     )
-    assert response.status_code == 400
-    assert "待审批" in response.json()["detail"]
+    assert second.status_code == 201
+    listing = client.get("/api/projects/demo/proposals").json()["proposals"]
+    assert {first["id"], second.json()["id"]} <= {p["id"] for p in listing}
 
 
 def test_invalid_type_returns_400(client: TestClient) -> None:

@@ -1,6 +1,7 @@
 """阶段3经验回流测试：候选提交、存储、审核三去向、事件留痕。
 
-记忆更新通过注入的 memory_update_port 打桩，测编排与写入，不联网。
+角色记忆写入已改走经验处置提案；这里的 decide 仍用注入的 memory_update_port
+打桩测旧编排逻辑（留档接口），新链路在 test_lesson_disposal_proposal.py 覆盖。
 """
 
 from __future__ import annotations
@@ -49,13 +50,17 @@ def _candidate(store: LessonStore, content: str = "长任务先读边界") -> st
     return item.id
 
 
+_UNSET = object()
+
+
 def _service(
     tmp_path: Path,
     project_dir: Path,
     publish=None,
-    port=None,
+    port=_UNSET,
 ) -> LessonService:
-    if port is None:
+    """port 默认打桩；显式传 None 表示不注入，测旧接口无端口报错。"""
+    if port is _UNSET:
         port = lambda *, role_id, content, reason: "run_test"
     return LessonService(
         lessons=LessonStore(tmp_path / "state.db"),
@@ -248,127 +253,40 @@ def test_dispatcher_persists_candidates(tmp_path: Path) -> None:
     assert len(proposed) == 2
 
 
-def _port_through_dispatcher(tmp_path: Path, project_dir: Path, role_runner) -> tuple:
-    """组装真实 TaskStore + TaskDispatcher + 记忆更新端口，返回 (port, store, published)。"""
-    from app.domain import task as t
-
-    db = tmp_path / "state.db"
-    store = TaskStore(db)
-    events = EventStore(db)
-    published: list[tuple[str, dict]] = []
-
-    # 模拟生产 chat.publish：SSE 事件先落库再通知，端口才能从 EventStore 找到 task.started。
-    def publish_sink(pid, kind, run_id, payload):
-        events.append(project_id=pid, type=kind, run_id=run_id, payload=payload)
-        published.append((kind, payload))
-
-    dispatcher = TaskDispatcher(
-        tasks=store,
-        locks=PathLocks(db),
-        events=events,
-        home=tmp_path / "home",
-        project_id="p1",
-        project_dir=project_dir,
-        publish=publish_sink,
-        role_runner=role_runner,
-    )
-
-    def port(*, role_id, content, reason):
-        task = store.create(
-            project_id="p1",
-            title=f"记忆更新：{role_id}",
-            acceptance_criteria=reason,
-            assignee_role_id=role_id,
-            reviewer_role_id=None,
-            dispatch_text=content,
-            dispatched_by="commander",
-            kind=t.TASK_KIND_MEMORY_UPDATE,
-        )
-        assigned = store.transition(
-            project_id="p1", task_id=task.id, target=t.ASSIGNED,
-            actor_type="system", reason="经验审核通过，写入角色记忆",
-        )
-        dispatcher.dispatch(assigned)
-        # 同步等终态，与 api/task_runtime.py 的 memory_update_port 同语义。
-        import time
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            moved = store.get("p1", task.id)
-            if moved is not None and moved.state in (t.ACCEPTED, t.BLOCKED, t.CANCELLED):
-                if moved.state != t.ACCEPTED:
-                    raise RuntimeError(f"记忆更新任务未成功：{moved.state}")
-                for event in events.after("p1", 0):
-                    if (
-                        event["type"] == "task.started"
-                        and event["payload"].get("task_id") == task.id
-                    ):
-                        return event["run_id"] or task.id
-                return task.id
-            time.sleep(0.05)
-        raise RuntimeError("记忆更新任务等待超时")
-
-    return port, store, published
-
-
-def test_memory_update_port_goes_through_dispatcher(tmp_path: Path) -> None:
-    """decide 后任务表多一条 kind=memory_update 且 accepted，started/accepted 事件齐全，applied_run_id 非空。"""
-    from app.domain import task as t
-
+def test_role_memory_without_port_raises_clear_error(tmp_path: Path) -> None:
+    """记忆更新任务链移除后，旧 decide 接口未注入 port 时明确报错。"""
     project_dir = _project(tmp_path)
-
-    def role_runner(**_k):
-        return executor.TaskRun(submitted=True, summary="", lesson_candidates=[])
-
-    port, store, published = _port_through_dispatcher(tmp_path, project_dir, role_runner)
-    service = _service(tmp_path, project_dir, port=port)
-    cid = _candidate(LessonStore(tmp_path / "state.db"), "先确认写边界")
-
-    before = len(store.list("p1"))
-    result = service.decide(cid, target=TARGET_ROLE_MEMORY, reason="该角色下次能用上")
-    after = store.list("p1")
-
-    assert result["status"] == "recorded"
-    assert len(after) == before + 1
-    fresh = [x for x in after if x.kind == t.TASK_KIND_MEMORY_UPDATE]
-    assert len(fresh) == 1
-    assert fresh[0].state == t.ACCEPTED
-
-    # 端口等到 state==ACCEPTED 就返回，task.accepted 事件由调度线程在迁移后补发，
-    # 负载高时可能晚于端口返回，轮询等它落库再断言，避免测试自身的竞态。
-    import time
-    types: list[str] = []
-    for _ in range(100):
-        types = [e["type"] for e in EventStore(tmp_path / "state.db").after("p1", 0)]
-        if "task.accepted" in types:
-            break
-        time.sleep(0.05)
-    assert "task.started" in types
-    assert "task.accepted" in types
-
-    applied = LessonStore(tmp_path / "state.db").list_candidates(project_id="p1")[0]["decision"]
-    assert applied is not None and applied["applied_run_id"]
-
-
-def test_memory_update_port_failure_keeps_candidate_proposed(tmp_path: Path) -> None:
-    """role_runner 抛异常 → decide 抛 LessonServiceError，候选仍 proposed。"""
-    from app.domain import task as t
-
-    project_dir = _project(tmp_path)
-
-    def role_runner(**_k):
-        raise RuntimeError("模型不可用")
-
-    port, store, published = _port_through_dispatcher(tmp_path, project_dir, role_runner)
-    service = _service(tmp_path, project_dir, port=port)
+    service = _service(tmp_path, project_dir, port=None)
     store_lessons = LessonStore(tmp_path / "state.db")
     cid = _candidate(store_lessons, "先确认写边界")
 
+    with pytest.raises(LessonServiceError, match="经验处置提案"):
+        service.decide(cid, target=TARGET_ROLE_MEMORY, reason="该角色下次能用上")
+
+    assert store_lessons.get_candidate(cid)["status"] == "proposed"
+    assert store_lessons.list_candidates(project_id="p1")[0]["decision"] is None
+
+
+def test_memory_update_port_failure_keeps_candidate_proposed(tmp_path: Path) -> None:
+    """注入的 port 失败：决策不落库、候选仍 proposed，随后重审能成功。"""
+    project_dir = _project(tmp_path)
+    store_lessons = LessonStore(tmp_path / "state.db")
+    cid = _candidate(store_lessons, "先确认写边界")
+    calls: list[int] = []
+
+    def flaky_port(*, role_id, content, reason):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("端口不可用")
+        return "run_retry"
+
+    service = _service(tmp_path, project_dir, port=flaky_port)
     with pytest.raises(LessonServiceError):
         service.decide(cid, target=TARGET_ROLE_MEMORY, reason="该角色下次能用上")
 
     assert store_lessons.get_candidate(cid)["status"] == "proposed"
     assert store_lessons.list_candidates(project_id="p1")[0]["decision"] is None
-    # 记忆更新失败不进重试链，任务停在 blocked 而不是 supervising
-    fresh = [x for x in store.list("p1") if x.kind == t.TASK_KIND_MEMORY_UPDATE]
-    assert len(fresh) == 1
-    assert fresh[0].state == t.BLOCKED
+
+    result = service.decide(cid, target=TARGET_ROLE_MEMORY, reason="重试")
+    assert result["status"] == "recorded"
+    assert store_lessons.list_candidates(project_id="p1")[0]["decision"]["applied_run_id"] == "run_retry"
