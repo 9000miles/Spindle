@@ -24,6 +24,7 @@ from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPer
 from app.domain.path_rules import write_permissions as _write_permissions
 from app.models.client import to_chat_model
 from app.models.config import ResolvedModel
+from app.models.usage import UsageTags
 
 # 一轮运行最多几次模型调用；超过视为不收敛，明确失败而不是无限烧 token
 MAX_STEPS = 12
@@ -59,6 +60,7 @@ def build_agent(
     tools: Sequence[BaseTool] = (),
     max_steps: int = MAX_STEPS,
     write_paths: Sequence[str] | None = None,
+    tags: UsageTags | None = None,
 ):
     """按项目目录建一个 deepagents 实例。
 
@@ -66,7 +68,9 @@ def build_agent(
     permissions 再兜一层，即使模型绕过工具也写不进边界之外。
     write_paths 为 None 表示只读（总指挥），空列表表示可写但哪儿都不许写。
     """
-    chat_model = model if isinstance(model, BaseChatModel) else to_chat_model(model)
+    chat_model = (
+        model if isinstance(model, BaseChatModel) else to_chat_model(model, tags=tags)
+    )
     backend = FilesystemBackend(root_dir=project_dir, virtual_mode=True)
     fs_tools = READ_TOOLS if write_paths is None else WRITE_TOOLS
     return create_deep_agent(
@@ -98,6 +102,7 @@ def run(
     tools: Sequence[BaseTool] = (),
     max_steps: int = MAX_STEPS,
     write_paths: Sequence[str] | None = None,
+    tags: UsageTags | None = None,
     on_event: EventSink | None = None,
 ) -> AgentRun:
     """跑一轮；messages 是完整对话历史，事件边跑边推给 on_event。"""
@@ -108,6 +113,7 @@ def run(
         tools=tools,
         max_steps=max_steps,
         write_paths=write_paths,
+        tags=tags,
     )
     result = AgentRun()
     result.add("run.started", project_dir=str(project_dir))

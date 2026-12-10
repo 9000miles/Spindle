@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.models import config as model_config
 from app.models.config import ResolvedModel
+from app.models.usage import UsageTags
 from app.orchestrator.proposals import ProposalService
 from app.runtime import commander
 
@@ -49,6 +50,7 @@ def run(
             project_dir=project_dir,
             messages=[HumanMessage(content=_opening(project_name, project_dir))],
             propose=propose,
+            tags=UsageTags(project_id=project_id),
         )
     except BootstrapError:
         raise

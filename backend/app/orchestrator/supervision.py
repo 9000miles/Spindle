@@ -18,6 +18,7 @@ from app.domain.supervision import (
     SupervisionReview,
 )
 from app.models import config as model_config
+from app.models.usage import UsageTags
 from app.runtime import supervision as supervision_runtime
 from app.storage.events import EventStore
 from app.storage.reviews import ReviewStore
@@ -85,6 +86,7 @@ class SupervisionService:
             issues="、".join(review.get("issues") or []) or review.get("summary") or "",
             summary=task.summary,
             dispatcher=dispatcher_title,
+            tags=UsageTags(project_id=task.project_id, task_id=task.id),
         )
 
     def confirm(

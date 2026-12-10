@@ -5,28 +5,29 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.models import client as model_client
 from app.models.config import ResolvedModel
 from app.models.usage import (
+    GLOBAL_USAGE_PROJECT,
     MODEL_USAGE_EVENT,
     TokenUsage,
     UsageTags,
+    configure_usage_ledger,
     parse_token_usage,
     query_usage,
     record_usage,
 )
-from app.models.usage import clear_usage as clear_ledger
+from app.storage.events import EventStore
 
 
 @pytest.fixture(autouse=True)
-def _clean_ledger() -> Any:
-    """每条测试前后清空默认账本，避免互相污染。"""
-    clear_ledger()
+def _isolated_ledger(tmp_path: Any) -> Any:
+    """每条测试用独立的临时库，账本落 events 表，测试之间不互相污染。"""
+    configure_usage_ledger(EventStore(tmp_path / "state.db"))
     yield
-    clear_ledger()
 
 
 def test_parse_openai_usage_with_cache() -> None:
@@ -101,13 +102,27 @@ def test_tags_passthrough_and_query() -> None:
 
 
 def test_recorded_entry_shape() -> None:
-    """账本记录带事件名与四元组/四维标签字段，供后续落库复用。"""
+    """落一条 model.usage 事件：token 四元组与四维标签进 events 表对应列。"""
     tags = UsageTags(project_id="p1", role_id="r", task_id="t", session_id="s")
     entry = record_usage(TokenUsage(10, 5, 2, 1), tags, model="gpt-x")
     assert entry["type"] == MODEL_USAGE_EVENT
-    assert (entry["token_in"], entry["token_out"], entry["cache_read_tokens"], entry["cache_write_tokens"]) == (10, 5, 2, 1)
-    assert (entry["project_id"], entry["role_id"], entry["task_id"], entry["session_id"]) == ("p1", "r", "t", "s")
-    assert entry["model"] == "gpt-x"
+    assert (
+        entry["tokens_in"],
+        entry["tokens_out"],
+        entry["cache_read_tokens"],
+        entry["cache_write_tokens"],
+    ) == (10, 5, 2, 1)
+    assert (entry["project_id"], entry["role_id"], entry["task_id"], entry["session_id"]) == (
+        "p1",
+        "r",
+        "t",
+        "s",
+    )
+    assert entry["payload"]["model"] == "gpt-x"
+    # 落库后按四维查得到，证明写的是事件流而非内存
+    rows = query_usage(project_id="p1", task_id="t")
+    assert len(rows) == 1
+    assert rows[0]["model"] == "gpt-x"
 
 
 def _install_fake_response(model: Any, usage: dict[str, Any] | None) -> None:
@@ -185,4 +200,78 @@ def test_chat_model_without_tags_defaults_empty() -> None:
     rows = query_usage()
     assert len(rows) == 1
     assert rows[0]["token_in"] == 0
-    assert rows[0]["project_id"] is None
+    # 无归属调用落占位项目，不进任何真实项目的对话流
+    assert rows[0]["project_id"] == GLOBAL_USAGE_PROJECT
+
+    record_usage(TokenUsage(3, 2), UsageTags(project_id="real-project"))
+    assert len(query_usage(project_id="real-project")) == 1
+    assert len(query_usage(project_id=GLOBAL_USAGE_PROJECT)) == 1
+
+
+def _install_fake_stream(model: Any, usage: dict[str, Any] | None) -> None:
+    """替换底层流式 create，让真实 _stream 拿到带 usage 的末尾块。"""
+
+    class FakeStream:
+        """可迭代且可 with 的假流，配合 langchain-openai 的 with context_manager。"""
+
+        def __enter__(self) -> "FakeStream":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+        def __iter__(self):
+            delta = {"role": "assistant", "content": "ok"}
+            yield {
+                "id": "chatcmpl-test",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "m",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+            }
+            final = {
+                "id": "chatcmpl-test",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": "m",
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": usage.get("input_tokens", 0),
+                    "completion_tokens": usage.get("output_tokens", 0),
+                    "total_tokens": usage.get("total_tokens", 0),
+                    "prompt_tokens_details": {
+                        "cached_tokens": (usage.get("input_token_details") or {}).get("cache_read", 0),
+                    },
+                },
+            }
+            yield final
+
+    model.client.create = lambda **kwargs: FakeStream()
+
+
+def test_chat_model_stream_records_usage() -> None:
+    """真实 stream 经过模型接入层，末尾块的 usage 与标签要自动入账。"""
+    resolved = ResolvedModel("p", "http://x", "k", "m", "global")
+    tags = UsageTags(project_id="p1", role_id="dev", task_id="t1", session_id="s1")
+    model = model_client.to_chat_model(resolved, tags=tags)
+    _install_fake_stream(
+        model,
+        {
+            "input_tokens": 60,
+            "output_tokens": 15,
+            "total_tokens": 75,
+            "input_token_details": {"cache_read": 25},
+        },
+    )
+
+    for _ in model.stream([HumanMessage(content="hi")]):
+        pass
+
+    rows = query_usage(project_id="p1")
+    assert len(rows) == 1
+    assert rows[0]["token_in"] == 60
+    assert rows[0]["token_out"] == 15
+    assert rows[0]["cache_read_tokens"] == 25
+    assert rows[0]["role_id"] == "dev"
+    assert rows[0]["task_id"] == "t1"
+    assert rows[0]["session_id"] == "s1"

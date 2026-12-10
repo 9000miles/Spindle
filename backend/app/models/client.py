@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
@@ -52,6 +53,18 @@ def _record(result: ChatResult, tags: UsageTags, model: str) -> None:
     """把一次调用的 usage 解析成四元组并记账；没有 usage 时记全 0，不漏账。"""
     usage = parse_token_usage(_first_usage(result))
     record_usage(usage, tags, model=model)
+
+
+def _usage_from_chunks(chunks: list[ChatGenerationChunk]) -> dict[str, Any] | None:
+    """流式调用没有 ChatResult，usage 挂在最后一个带 usage 的 chunk 上。
+
+    deepagents 走 stream() 而非 invoke()，所以记账必须从流末尾的块里取。
+    """
+    for chunk in reversed(chunks):
+        metadata = getattr(chunk.message, "usage_metadata", None)
+        if isinstance(metadata, dict):
+            return metadata
+    return None
 
 
 class SpindleChatOpenAI(ChatOpenAI):
@@ -101,6 +114,33 @@ class SpindleChatOpenAI(ChatOpenAI):
         _record(result, self.usage_tags, self.model_name)
         return result
 
+    def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
+        """流式路径也要记账：deepagents 的 stream() 不走 _generate。
+
+        成本记账与思维链保留互不干扰；流正常读完后从末尾块取 usage 记一条。
+        """
+        chunks: list[ChatGenerationChunk] = []
+        for chunk in super()._stream(*args, **kwargs):
+            chunks.append(chunk)
+            yield chunk
+        record_usage(
+            parse_token_usage(_usage_from_chunks(chunks)),
+            self.usage_tags,
+            model=self.model_name,
+        )
+
+    async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+        """异步流式路径同样记账，保证 invoke/stream/astream 三个出口都不漏账。"""
+        chunks: list[ChatGenerationChunk] = []
+        async for chunk in super()._astream(*args, **kwargs):
+            chunks.append(chunk)
+            yield chunk
+        record_usage(
+            parse_token_usage(_usage_from_chunks(chunks)),
+            self.usage_tags,
+            model=self.model_name,
+        )
+
 
 def _reasoning_delta(chunk: dict) -> str:
     """取一个流式块里的思维链增量；不同厂商字段位置略有差异。"""
@@ -131,6 +171,8 @@ def to_chat_model(
         timeout=timeout,
         temperature=0.2,
         usage_tags=tags or UsageTags(),
+        # 自定义 base_url 下 langchain 默认不开流式 usage，显式打开才能记到 token。
+        stream_usage=True,
     )
 
 

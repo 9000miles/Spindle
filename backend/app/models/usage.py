@@ -1,8 +1,9 @@
 """模型接入层的 token 统一账本。
 
-一次模型调用记一条 `model.usage`：token 四元组 + 四维标签。M3 规划里账本最终
-落运行时库 `token_usage` 表；但 DB/schema 由另一路在改，这里先用内存账本占好
-接口，后续把 record 换成写库即可，调用方不用改。
+一次模型调用记一条 `model.usage` 事件：token 四元组落在 events 表的四个
+token 列，四维标签落在同表的 project_id/role_id/task_id/session_id 列。事件
+是运行态单一真相源，进程退出不丢；模型接入层是唯一记账出口，调用方只经
+to_chat_model(tags=...) 传标签。
 """
 
 from __future__ import annotations
@@ -10,9 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.core.clock import now_iso
+from app.storage.events import EventStore
 
 MODEL_USAGE_EVENT = "model.usage"
+# events.project_id 是 NOT NULL；ping/bootstrap 等无归属调用落到这个占位项目，
+# SSE 按真实项目 id 过滤，占位事件不会串进任何项目的对话。
+GLOBAL_USAGE_PROJECT = "__global__"
 
 
 @dataclass(frozen=True)
@@ -100,14 +104,10 @@ def parse_token_usage(raw: Any) -> TokenUsage:
 
 
 class UsageLedger:
-    """内存账本：一次调用一条 model.usage 记录，供后续聚合与查询。
+    """把 token 用量写进事件流；事件是运行态单一真相源，重启后仍可查。"""
 
-    shortcut: 只存内存、进程退出即丢；P1 落 token_usage 表时把 record 换成写库即可，
-    记录字典的形状已经按事件 payload 对齐。
-    """
-
-    def __init__(self) -> None:
-        self._records: list[dict[str, Any]] = []
+    def __init__(self, store: EventStore) -> None:
+        self._store = store
 
     def record(
         self,
@@ -117,22 +117,21 @@ class UsageLedger:
         model: str = "",
         event_type: str = MODEL_USAGE_EVENT,
     ) -> dict[str, Any]:
-        """记一条用量并返回它；字段命名对外沿用 token_in/token_out。"""
-        entry: dict[str, Any] = {
-            "type": event_type,
-            "token_in": usage.token_in,
-            "token_out": usage.token_out,
-            "cache_read_tokens": usage.cache_read_tokens,
-            "cache_write_tokens": usage.cache_write_tokens,
-            "project_id": tags.project_id,
-            "role_id": tags.role_id,
-            "task_id": tags.task_id,
-            "session_id": tags.session_id,
-            "model": model,
-            "created_at": now_iso(),
-        }
-        self._records.append(entry)
-        return entry
+        """记一条用量事件并返回它；token 四元组落 events 表已有的四列。"""
+        return self._store.append(
+            project_id=tags.project_id or GLOBAL_USAGE_PROJECT,
+            type=event_type,
+            actor_type="model",
+            actor_id=model or None,
+            role_id=tags.role_id,
+            task_id=tags.task_id,
+            session_id=tags.session_id,
+            payload={"model": model},
+            tokens_in=usage.token_in,
+            tokens_out=usage.token_out,
+            cache_read_tokens=usage.cache_read_tokens,
+            cache_write_tokens=usage.cache_write_tokens,
+        )
 
     def query(
         self,
@@ -142,30 +141,39 @@ class UsageLedger:
         task_id: str | None = None,
         session_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """按四维标签筛选；不传的维度不过滤，全部为空即返回全部。"""
-        filters = {
-            "project_id": project_id,
-            "role_id": role_id,
-            "task_id": task_id,
-            "session_id": session_id,
-        }
-        return [
-            row
-            for row in self._records
-            if all(wanted is None or row[key] == wanted for key, wanted in filters.items())
-        ]
-
-    def all(self) -> list[dict[str, Any]]:
-        """返回全部记录的副本，避免外部改动内部账本。"""
-        return list(self._records)
-
-    def clear(self) -> None:
-        """清空账本，给测试与重跑用。"""
-        self._records.clear()
+        """按四维标签在事件流里查用量；不传的维度不过滤。"""
+        rows = self._store.for_type(
+            MODEL_USAGE_EVENT,
+            project_id=project_id,
+            role_id=role_id,
+            task_id=task_id,
+            session_id=session_id,
+        )
+        return [_to_usage_entry(row) for row in rows]
 
 
-# 进程内唯一账本；模型接入层各处与查询接口共用这一份。
-default_ledger = UsageLedger()
+def _to_usage_entry(row: dict[str, Any]) -> dict[str, Any]:
+    """把 events 行转成对外的用量字典，字段名沿用记账口径。"""
+    payload = row.get("payload") or {}
+    return {
+        "type": row.get("type"),
+        "token_in": row.get("tokens_in", 0),
+        "token_out": row.get("tokens_out", 0),
+        "cache_read_tokens": row.get("cache_read_tokens", 0),
+        "cache_write_tokens": row.get("cache_write_tokens", 0),
+        "project_id": row.get("project_id"),
+        "role_id": row.get("role_id"),
+        "task_id": row.get("task_id"),
+        "session_id": row.get("session_id"),
+        "model": payload.get("model", ""),
+        "created_at": row.get("created_at"),
+    }
+
+
+def configure_usage_ledger(store: EventStore) -> None:
+    """用运行时库初始化默认账本；在应用 lifespan 里调用一次。"""
+    global default_ledger
+    default_ledger = UsageLedger(store)
 
 
 def record_usage(
@@ -186,7 +194,7 @@ def query_usage(
     task_id: str | None = None,
     session_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """按四维标签在默认账本里查记录。"""
+    """按四维标签查用量记录。"""
     return default_ledger.query(
         project_id=project_id,
         role_id=role_id,
@@ -195,19 +203,25 @@ def query_usage(
     )
 
 
-def clear_usage() -> None:
-    """清空默认账本。"""
-    default_ledger.clear()
+def _default_store() -> EventStore:
+    """测试/独立脚本没走 lifespan 时给一个临时库，保证记账不炸。"""
+    from app.core.config import load_settings
+
+    return EventStore(load_settings().state_db)
+
+
+default_ledger = UsageLedger(_default_store())
 
 
 __all__ = [
     "MODEL_USAGE_EVENT",
+    "GLOBAL_USAGE_PROJECT",
     "TokenUsage",
     "UsageTags",
     "UsageLedger",
     "default_ledger",
+    "configure_usage_ledger",
     "parse_token_usage",
     "record_usage",
     "query_usage",
-    "clear_usage",
 ]

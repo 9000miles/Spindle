@@ -134,6 +134,40 @@ class EventStore:
             conn.close()
         return [_row_to_event(row) for row in rows]
 
+    def for_type(
+        self,
+        type: str,
+        *,
+        project_id: str | None = None,
+        role_id: str | None = None,
+        task_id: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """按事件类型查全部事件，四维标签按需筛选，不受回放 limit 影响。
+
+        不传 project_id 即跨项目查询（用量聚合要按角色/任务/会话切分）。
+        """
+        clauses = ["type = ?"]
+        params: list[Any] = [type]
+        for column, value in (
+            ("project_id", project_id),
+            ("role_id", role_id),
+            ("task_id", task_id),
+            ("session_id", session_id),
+        ):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        conn = init_db(self._db_path)
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY id ASC",
+                params,
+            ).fetchall()
+        finally:
+            conn.close()
+        return [_row_to_event(row) for row in rows]
+
     def latest_activity(self, project_id: str) -> str | None:
         """项目最近活动时间；项目卡片据此排序与显示相对时间。"""
         conn = init_db(self._db_path)

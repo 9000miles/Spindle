@@ -27,6 +27,7 @@ from app.domain.chat import (
     Session,
 )
 from app.models import config as model_config
+from app.models.usage import UsageTags
 from app.orchestrator.proposals import ProposalService
 from app.runtime import commander, executor
 from app.storage.chat import ChatStore
@@ -120,6 +121,10 @@ class ChatService:
 
             history = self._store.history_for_llm(session_id)
             messages = _to_langchain(history, fallback=user_message)
+            # 四维标签：本轮所有模型调用共用；群聊各角色另加 role_id（见 _run_group）
+            usage_tags = UsageTags(
+                project_id=self._project_id, session_id=session_id
+            )
 
             def on_event(event: dict[str, Any]) -> None:
                 trace.record(event)
@@ -140,6 +145,7 @@ class ChatService:
                     project_dir=self._project_dir,
                     role_id=role_id,
                     messages=messages,
+                    tags=usage_tags,
                 )
                 self._sync_notice(decision.sync_notice, role_id, run_id)
                 resolved = model_config.resolve(
@@ -154,6 +160,11 @@ class ChatService:
                     messages=messages,
                     directive=decision.directive,
                     tasks=self._tasks,
+                    tags=UsageTags(
+                        project_id=self._project_id,
+                        role_id=role_id,
+                        session_id=session_id,
+                    ),
                     on_event=on_event,
                 )
             else:
@@ -163,6 +174,7 @@ class ChatService:
                     messages=messages,
                     propose=self._propose,
                     tasks=self._tasks,
+                    tags=usage_tags,
                     on_event=on_event,
                 )
                 proposal_id = turn.proposal_id
@@ -220,7 +232,11 @@ class ChatService:
             raise ChatError("群聊没有有效成员")
 
         decision = commander.orchestrate_group_turn(
-            resolved, project_dir=self._project_dir, role_ids=members, messages=messages
+            resolved,
+            project_dir=self._project_dir,
+            role_ids=members,
+            messages=messages,
+            tags=UsageTags(project_id=self._project_id, session_id=session_id),
         )
         self._publish(
             "chat.turn",
@@ -250,6 +266,11 @@ class ChatService:
                 messages=messages,
                 directive=decision.directives.get(role_id, ""),
                 tasks=self._tasks,
+                tags=UsageTags(
+                    project_id=self._project_id,
+                    role_id=role_id,
+                    session_id=session_id,
+                ),
                 on_event=None,  # 群聊不流式拼接正文，逐条落消息更清晰
             )
             message = self._store.add_message(

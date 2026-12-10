@@ -23,6 +23,7 @@ from langchain_core.tools import BaseTool, tool
 from app.bootstrap.schema import Framework, FrameworkError, load_framework
 from app.domain.task import Task
 from app.models.config import ResolvedModel
+from app.models.usage import UsageTags
 from app.runtime.agent import MAX_STEPS, EventSink, run
 
 # 派活端口：由编排层注入，运行时只提结构化参数，不碰数据库
@@ -106,6 +107,7 @@ def run_task(
     role_id: str,
     messages: Sequence[BaseMessage] | None = None,
     dispatch: DispatchPort | None = None,
+    tags: UsageTags | None = None,
     on_event: EventSink | None = None,
 ) -> TaskRun:
     """跑一条任务；role 必须在框架里存在，否则抛错而不是猜一个默认角色。
@@ -157,6 +159,7 @@ def run_task(
         tools=tools,
         max_steps=MAX_STEPS,
         write_paths=write_paths,
+        tags=tags,
         on_event=on_event,
     )
     result.final_text = agent_run.final_text
@@ -333,6 +336,7 @@ def run_dialog(
     messages: Sequence[BaseMessage],
     directive: str = "",
     tasks: Any | None = None,
+    tags: UsageTags | None = None,
     on_event: EventSink | None = None,
 ) -> str:
     """跑一轮角色对话：只读人格 + 任务查看/改要求工具；按总指挥指示组织回答。"""
@@ -346,6 +350,7 @@ def run_dialog(
         ),
         messages=messages,
         tools=_dialog_tools(tasks, role_id),
+        tags=tags,
         on_event=on_event,
     )
     return result.final_text

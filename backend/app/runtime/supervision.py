@@ -15,6 +15,7 @@ from langchain_core.messages import SystemMessage, HumanMessage
 from app.domain.supervision import DECIDE_REWORK
 from app.models.client import to_chat_model
 from app.models.config import ResolvedModel
+from app.models.usage import UsageTags
 
 PROMPT = """你是「{dispatcher}」，这条任务是你派出去的。任务检查不通过或被人驳回，现在由你复盘。
 先复盘四项管理问题，而不是把锅甩给执行角色；四项没有就说没有，不必硬凑。
@@ -39,9 +40,12 @@ def draft_review(
     issues: str,
     summary: str,
     dispatcher: str = "总指挥",
+    tags: UsageTags | None = None,
 ) -> dict[str, Any]:
     """产出复盘草案（四项可选、结论必填）；格式不符时留空由人补，绝不编造结论。"""
-    chat_model = model if isinstance(model, BaseChatModel) else to_chat_model(model)
+    chat_model = (
+        model if isinstance(model, BaseChatModel) else to_chat_model(model, tags=tags)
+    )
     prompt = PROMPT.format(
         dispatcher=dispatcher,
         title=title,

@@ -21,6 +21,7 @@ from langchain_core.tools import BaseTool, tool
 from app.bootstrap.schema import FRAMEWORK_VALID, FrameworkError, check_framework, load_framework
 from app.models.client import to_chat_model
 from app.models.config import ResolvedModel
+from app.models.usage import UsageTags
 from app.runtime import agent
 
 # 提案回调：由编排层注入，运行时本身不碰数据库
@@ -162,6 +163,7 @@ def run_turn(
     messages: Sequence[BaseMessage],
     propose: ProposeFn,
     tasks: TaskPort | None = None,
+    tags: UsageTags | None = None,
     on_event: agent.EventSink | None = None,
 ) -> "TurnResult":
     """跑一轮总指挥；messages 是完整对话历史，tasks 在框架有效时注入。"""
@@ -178,6 +180,7 @@ def run_turn(
         system_prompt=build_system_prompt(project_dir),
         messages=messages,
         tools=build_tools(record, tasks),
+        tags=tags,
         on_event=on_event,
     )
     return TurnResult(
@@ -235,6 +238,7 @@ def orchestrate_role_turn(
     project_dir: Path,
     role_id: str,
     messages: Sequence[BaseMessage],
+    tags: UsageTags | None = None,
 ) -> RoleTurnDecision:
     """每轮角色对话先过总指挥：决定谁回复、给人看的同步提示、给角色的指示。
 
@@ -248,7 +252,9 @@ def orchestrate_role_turn(
     role = framework.role(role_id) if framework else None
     title = role.title if role else role_id
 
-    chat_model = model if isinstance(model, BaseChatModel) else to_chat_model(model)
+    chat_model = (
+        model if isinstance(model, BaseChatModel) else to_chat_model(model, tags=tags)
+    )
     reply = chat_model.invoke(
         [SystemMessage(content=ORCHESTRATION_PROMPT.format(role_title=title, role_id=role_id)), *messages]
     )
@@ -305,6 +311,7 @@ def orchestrate_group_turn(
     project_dir: Path,
     role_ids: list[str],
     messages: Sequence[BaseMessage],
+    tags: UsageTags | None = None,
 ) -> GroupTurnDecision:
     """每轮群聊先过总指挥：产出主持消息与每个角色的回答指示。
 
@@ -320,7 +327,9 @@ def orchestrate_group_turn(
         titles.append(role.title if role else rid)
     directive_hint = "；".join(f"{rid}：回答什么、注意什么" for rid in role_ids)
     prompt = GROUP_ORCHESTRATION_PROMPT.format(roles="、".join(titles), directive_hint=directive_hint)
-    chat_model = model if isinstance(model, BaseChatModel) else to_chat_model(model)
+    chat_model = (
+        model if isinstance(model, BaseChatModel) else to_chat_model(model, tags=tags)
+    )
     reply = chat_model.invoke([SystemMessage(content=prompt), *messages])
     text = reply.content if isinstance(reply.content, str) else str(reply.content)
     return _parse_group_orchestration(text, role_ids)

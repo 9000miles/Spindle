@@ -34,7 +34,9 @@ from app.domain.project import ProjectError
 from app.domain.project_service import ProjectService
 from app.domain.proposal import ProposalError
 from app.models.config import ModelNotConfigured
+from app.models.usage import configure_usage_ledger
 from app.orchestrator.bootstrap import BootstrapError
+from app.storage.events import EventStore
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -44,6 +46,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         resolved.ensure_home()
         init_db(resolved.state_db).close()
+        # token 账本指向运行时库：用量落 events 表，进程退出不丢
+        configure_usage_ledger(EventStore(resolved.state_db))
         # 对话在后台线程跑，需要主循环才能把事件投递给 SSE 订阅者
         chat_api.configure(resolved, asyncio.get_running_loop())
         # 上次崩溃/断电时残留的 running 任务在这里接着跑，线程不需要请求上下文

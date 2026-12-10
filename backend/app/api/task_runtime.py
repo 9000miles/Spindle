@@ -21,6 +21,7 @@ from app.domain.project_service import ProjectService
 from app.domain.proposal import STATUS_PENDING, TYPE_LESSON_DISPOSAL
 from app.domain.task import Task
 from app.models import config as model_config
+from app.models.usage import UsageTags
 from app.orchestrator.lessons import LessonService
 from app.orchestrator.proposals import ProposalService
 from app.orchestrator.review import ReviewService
@@ -69,6 +70,7 @@ def _default_role_runner(
         task=task,
         role_id=role_id,
         dispatch=dispatch_port,
+        tags=UsageTags(project_id=task.project_id, role_id=role_id, task_id=task.id),
         on_event=on_event,
     )
 
