@@ -28,9 +28,11 @@ from app.domain.chat import (
 )
 from app.models import config as model_config
 from app.models.usage import UsageTags
+from app.orchestrator.context import ContextCompactor
 from app.orchestrator.proposals import ProposalService
 from app.runtime import commander, executor
 from app.storage.chat import ChatStore
+from app.storage.events import EventStore
 
 
 class ChatService:
@@ -48,6 +50,7 @@ class ChatService:
         on_done: Callable[[str], None],
         tasks: Any | None = None,
         session_type: str = SESSION_COMMANDER,
+        events: EventStore | None = None,
     ) -> None:
         self._store = store
         self._home = home
@@ -59,6 +62,7 @@ class ChatService:
         self._tasks = tasks  # 框架有效时才注入；bootstrap 阶段总指挥没有任务工具
         # 总指挥与角色共用同一套流程，靠 session_type 隔离消息流
         self._session_type = session_type
+        self._events = events  # 折叠事件写同一事件流；None 时不启用自动压缩
 
     def send(
         self,
@@ -126,11 +130,35 @@ class ChatService:
             self._publish("chat.started", run_id, {"model": resolved.redacted()}, session_id)
 
             history = self._store.history_for_llm(session_id)
-            messages = _to_langchain(history, fallback=user_message)
             # 四维标签：本轮所有模型调用共用；群聊各角色另加 role_id（见 _run_group）
             usage_tags = UsageTags(
                 project_id=self._project_id, session_id=session_id
             )
+            # 每轮开始前自动折叠：只改送模型的上下文，messages 表原文不动。
+            # 用本轮已解析的模型与四维标签，和正文调用保持同一套模型/计费口径；
+            # 折叠失败不该让整轮对话崩掉，退回原历史继续跑（下一步靠 usage 校准）。
+            if self._events:
+                from app.models.client import summarize as summarize_messages
+
+                compactor = ContextCompactor(
+                    events=self._events,
+                    project_id=self._project_id,
+                    summarize=lambda msgs, before: summarize_messages(
+                        resolved, msgs, tokens_before=before, tags=usage_tags
+                    ),
+                )
+                try:
+                    history = compactor.compact(
+                        history,
+                        session_id=session_id,
+                        run_id=run_id,
+                        model=resolved.model,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 摘要失败降级，不阻断对话
+                    self._publish(
+                        "context.fold_failed", run_id, {"error": str(exc)}, session_id
+                    )
+            messages = _to_langchain(history, fallback=user_message)
 
             def on_event(event: dict[str, Any]) -> None:
                 trace.record(event)

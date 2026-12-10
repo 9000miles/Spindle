@@ -145,6 +145,7 @@ def build_service(
         publish=publish_for,
         on_done=done_for,
         session_type=session_type,
+        events=EventStore(settings.state_db),
     )
 
 

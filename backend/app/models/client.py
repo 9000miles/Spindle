@@ -11,11 +11,12 @@ from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import Field
 
+from app.domain.context import SUMMARY_INSTRUCTION, validate_summary
 from app.models.config import ResolvedModel
 from app.models.usage import (
     TokenUsage,
@@ -212,4 +213,30 @@ def _text(content: Any) -> str:
     return str(content)
 
 
-__all__ = ["CHAT_TIMEOUT", "PING_TIMEOUT", "ping", "to_chat_model"]
+def summarize(
+    model: ResolvedModel,
+    messages: list[dict[str, str]],
+    *,
+    tokens_before: int,
+    tags: UsageTags | None = None,
+) -> str:
+    """把旧消息原样重放、末尾追加压缩指令，生成结构化摘要。
+
+    指令放末尾 user 消息、旧消息逐字复现 → 前缀稳定，下游 KV cache 可复用；
+    摘要必须过安检（纯文本 / 非空 / 严格更短），不过关直接抛异常让上层不折叠。
+    """
+    llm_messages: list[BaseMessage] = [
+        HumanMessage(content=item["content"]) if item["role"] == "user"
+        else AIMessage(content=item["content"])
+        for item in messages
+    ]
+    llm_messages.append(HumanMessage(content=SUMMARY_INSTRUCTION))
+    result = to_chat_model(model, tags=tags).invoke(llm_messages)
+    summary = _text(result.content)
+    rejection = validate_summary(summary, tokens_before=tokens_before)
+    if rejection:
+        raise ValueError(f"摘要安检未通过：{rejection}")
+    return summary
+
+
+__all__ = ["CHAT_TIMEOUT", "PING_TIMEOUT", "ping", "summarize", "to_chat_model"]

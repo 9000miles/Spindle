@@ -930,6 +930,7 @@ dependencies = [
     { name = "langchain-openai" },
     { name = "openai" },
     { name = "pyyaml" },
+    { name = "tiktoken" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -948,6 +949,7 @@ requires-dist = [
     { name = "openai", specifier = ">=1.54" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "tiktoken", specifier = ">=0.14" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
 ]
 provides-extras = ["dev"]

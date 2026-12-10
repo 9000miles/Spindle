@@ -10,6 +10,8 @@ dependencies = [
     "openai>=1.54",
     "deepagents>=0.7.46",
     "langchain-openai>=1.8.7",
+    # 上下文自动压缩的精确 token 计数（DSH 式折叠的触发判定）
+    "tiktoken>=0.14",
 ]
 
 [project.optional-dependencies]
