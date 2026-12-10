@@ -25,6 +25,8 @@ from app.storage.tasks import TaskStore
 
 # 决定后的调度回调：只认领域层 Task，由 API 层接线到 dispatcher
 DecidedHook = Callable[[t.Task], None]
+# 升级回调：任务已上移一级并由 API 层通知新层级，编排层不碰 Web
+EscalatedHook = Callable[[t.Task], None]
 
 
 class SupervisionServiceError(RuntimeError):
@@ -44,6 +46,7 @@ class SupervisionService:
         project_id: str,
         project_dir: Path,
         on_decided: DecidedHook | None = None,
+        on_escalated: EscalatedHook | None = None,
     ) -> None:
         self._tasks = tasks
         self._reviews = reviews
@@ -52,6 +55,7 @@ class SupervisionService:
         self._project_id = project_id
         self._project_dir = project_dir
         self._on_decided = on_decided
+        self._on_escalated = on_escalated
 
     def draft(self, task: t.Task) -> dict[str, Any]:
         """派单人出复盘草案；只有 supervising 状态才能复盘。
@@ -117,6 +121,34 @@ class SupervisionService:
         if review.decision in (t.REWORK, t.ASSIGNED) and self._on_decided is not None:
             # rework/assigned 需要重新起 run；escalated 等人处置，不自动跑。
             self._on_decided(moved)
+        elif review.decision == t.ESCALATED:
+            moved = self._escalate_one_level(moved, review.conclusion)
+        return moved
+
+    def _escalate_one_level(self, task: t.Task, conclusion: str) -> t.Task:
+        """升级决定：沿组织树上移一级，改写处理层级并通知新层级接手。
+
+        到组织树根（总指挥）就停：它没有上级，通知链路保持人可控。
+        返回改写后的 task，供 confirm 作为最终结果返回（否则层级变更对调用方不可见）。
+        """
+        framework = load_framework(self._project_dir)
+        dispatcher = task.dispatched_by or SESSION_COMMANDER
+        superior = (
+            None
+            if dispatcher == SESSION_COMMANDER
+            else framework.superior_of(dispatcher)
+        )
+        if superior is None:
+            return task  # 根层级无从再升，保持原样等人处置
+        moved = self._tasks.redirect_dispatcher(
+            project_id=self._project_id,
+            task_id=task.id,
+            new_dispatcher=superior,
+            reason=conclusion,
+        )
+        if self._on_escalated is not None:
+            # redirected 后的 task.dispatched_by 已是上级，通知链路据此送达新层级。
+            self._on_escalated(moved)
         return moved
 
     def detail(self, task: t.Task) -> dict[str, Any]:
@@ -139,4 +171,4 @@ class SupervisionService:
             raise SupervisionServiceError(f"只有复盘中的任务能操作，当前是 {task.state}")
 
 
-__all__ = ["SupervisionService", "SupervisionServiceError"]
+__all__ = ["EscalatedHook", "SupervisionService", "SupervisionServiceError"]

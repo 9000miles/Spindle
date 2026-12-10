@@ -176,6 +176,23 @@ def notify_task_escalated(project_id: str, *, task: Task, reason: str) -> str | 
     return _notify_dispatcher(project_id, task=task, content=content, kind="task_escalated")
 
 
+def notify_task_escalated_to_superior(
+    project_id: str, *, task: Task, reason: str
+) -> str | None:
+    """复盘决定升级：通知新的处理层级接手，正忙时只落消息不抢运行。
+
+    task.dispatched_by 已被编排层改写为上级，直接复用派单人通知链路即可送达新层级。
+    """
+    content = (
+        f"[系统] 任务「{task.title}」复盘后决定升级，现在交给你处理。"
+        f"复盘结论：{reason or '（未记录）'}。"
+        "请判断下一步；若仍超出你的职权，复盘时再交给你的上级。"
+    )
+    return _notify_dispatcher(
+        project_id, task=task, content=content, kind="task_escalated_to_superior"
+    )
+
+
 def _notify_dispatcher(project_id: str, *, task: Task, content: str, kind: str) -> str | None:
     """把系统通知投递给派单人的会话；正忙时只落消息，不抢运行。"""
     if _settings is None:  # pragma: no cover - configure 一定先于任何请求

@@ -10,7 +10,11 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from app.api.chat import notify_task_escalated, publish
+from app.api.chat import (
+    notify_task_escalated,
+    notify_task_escalated_to_superior,
+    publish,
+)
 from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
 from app.core.config import Settings
 from app.domain.project_service import ProjectService
@@ -157,6 +161,9 @@ def dispatcher_for(
             project_id=project_id,
             project_dir=project_dir,
             on_decided=lambda moved: dispatcher.restart(moved),
+            on_escalated=lambda moved: notify_task_escalated_to_superior(
+                project_id, task=moved, reason=moved.summary or "复盘决定升级"
+            ),
         )
         _REGISTRY[project_id] = dispatcher
         _REVIEWS[project_id] = review

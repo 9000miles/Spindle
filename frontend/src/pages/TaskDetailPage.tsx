@@ -273,7 +273,7 @@ export default function TaskDetailPage() {
               <div><span className="label">执行角色</span><span className="mono" title={task.assignee_role_id ?? undefined}>{roleLabel(task.assignee_role_id)}</span></div>
               <div><span className="label">审查角色</span><span className="mono" title={task.reviewer_role_id ?? undefined}>{roleLabel(task.reviewer_role_id)}</span></div>
               <div>
-                <span className="label">派单人</span>
+                <span className="label">当前处理层级</span>
                 <span className="mono" title={task.dispatched_by === 'commander' ? undefined : task.dispatched_by}>
                   {task.dispatched_by === 'commander' ? '总指挥' : roleLabel(task.dispatched_by)}
                 </span>

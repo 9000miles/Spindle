@@ -146,6 +146,63 @@ def test_escalate_requires_no_auto_restart(tmp_path: Path) -> None:
     assert decided == []
 
 
+def test_escalate_moves_dispatcher_to_superior(tmp_path: Path) -> None:
+    """升级决定：沿组织树上移一级，改写处理层级并留事件、通知新层级。"""
+    project_dir = _project(tmp_path)
+    escalated: list[t.Task] = []
+    store = TaskStore(tmp_path / "state.db")
+    service = SupervisionService(
+        tasks=store,
+        reviews=ReviewStore(tmp_path / "state.db"),
+        events=EventStore(tmp_path / "state.db"),
+        home=tmp_path / "home",
+        project_id="p1",
+        project_dir=project_dir,
+        on_escalated=lambda moved: escalated.append(moved),
+    )
+    # 由 writer 派出的任务，升级应上移到它的上级 commander
+    created = store.create(
+        project_id="p1", title="写文档", acceptance_criteria="有 README",
+        assignee_role_id="writer", reviewer_role_id="commander", dispatched_by="writer",
+    )
+    task = created
+    for target in (t.ASSIGNED, t.RUNNING, t.SUBMITTED, t.REVIEWING, t.SUPERVISING):
+        task = store.transition(project_id="p1", task_id=task.id, target=target, actor_type="system")
+
+    moved = service.confirm(task, _payload(decision=DECIDE_ESCALATE))
+
+    assert moved.state == t.ESCALATED
+    assert moved.dispatched_by == "commander"  # 已上移到 writer 的上级
+    assert len(escalated) == 1
+    assert escalated[0].dispatched_by == "commander"
+    events = EventStore(tmp_path / "state.db").after("p1", 0)
+    redirects = [e for e in events if e["type"] == "task.escalated_to_superior"]
+    assert len(redirects) == 1
+    assert redirects[0]["payload"] == {"from": "writer", "to": "commander"}
+
+
+def test_escalate_at_root_does_not_move(tmp_path: Path) -> None:
+    """已在组织树根（总指挥）的任务，升级不再上移，也不通知。"""
+    project_dir = _project(tmp_path)
+    escalated: list[t.Task] = []
+    service = SupervisionService(
+        tasks=TaskStore(tmp_path / "state.db"),
+        reviews=ReviewStore(tmp_path / "state.db"),
+        events=EventStore(tmp_path / "state.db"),
+        home=tmp_path / "home",
+        project_id="p1",
+        project_dir=project_dir,
+        on_escalated=lambda moved: escalated.append(moved),
+    )
+    task = _supervising_task(tmp_path)  # 默认 dispatched_by=commander
+
+    moved = service.confirm(task, _payload(decision=DECIDE_ESCALATE))
+
+    assert moved.state == t.ESCALATED
+    assert moved.dispatched_by == "commander"
+    assert escalated == []
+
+
 def test_confirm_rejects_missing_conclusion(tmp_path: Path) -> None:
     """空结论不能确认，防止走过场复盘。"""
     project_dir = _project(tmp_path)

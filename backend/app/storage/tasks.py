@@ -221,6 +221,58 @@ class TaskStore:
             raise TaskError("任务改要求后消失")
         return updated
 
+    def redirect_dispatcher(  # shortcut: 升级上移只改处理层级、不重派执行人，跨子树场景需人另行指派，何时升级见 Docs/设计/验收风险与决策.md
+        self,
+        *,
+        project_id: str,
+        task_id: str,
+        new_dispatcher: str,
+        reason: str,
+    ) -> Task:
+        """改写任务的处理层级（dispatched_by）并留审计事件，不改状态。
+
+        复盘决定升级时由编排层调用：它已沿组织树算好目标层级，这里只做原子写入。
+        目标与当前相同则什么都不做（幂等），避免根层级收到无意义通知。
+        """
+        conn = init_db(self._db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT dispatched_by FROM tasks WHERE project_id = ? AND id = ?",
+                (project_id, task_id),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise TaskError(f"任务不存在：{task_id}")
+            old = row["dispatched_by"] or "commander"
+            if old == new_dispatcher:
+                conn.rollback()
+                return self.get(project_id, task_id)  # type: ignore[return-value]
+            stamp = now_iso()
+            conn.execute(
+                "UPDATE tasks SET dispatched_by = ?, updated_at = ? WHERE project_id = ? AND id = ?",
+                (new_dispatcher, stamp, project_id, task_id),
+            )
+            conn.execute(
+                """INSERT INTO events
+                   (project_id, task_id, type, actor_type, actor_id, reason, payload, created_at)
+                   VALUES (?, ?, 'task.escalated_to_superior', ?, ?, ?, ?, ?)""",
+                (
+                    project_id, task_id, "human", None, reason,
+                    json.dumps(
+                        {"from": old, "to": new_dispatcher}, ensure_ascii=False
+                    ),
+                    stamp,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        task = self.get(project_id, task_id)
+        if task is None:  # pragma: no cover
+            raise TaskError("任务改写层级后消失")
+        return task
+
     def transition(
         self,
         *,
