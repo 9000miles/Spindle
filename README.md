@@ -75,3 +75,9 @@ uv run pytest
 cd ..\frontend
 pnpm build
 ```
+
+## 文档
+
+- 需求：[Docs/需求/Agent需求.md](Docs/需求/Agent需求.md)。
+- 设计：[Docs/设计/MVP与总体架构.md](Docs/设计/MVP与总体架构.md) 是设计文档索引；前端实现前先读 [前端界面设计.md](Docs/设计/前端界面设计.md)。
+- M3 规划：[Docs/设计/M3产品规划/00-M3产品规划总览与开发计划.md](Docs/设计/M3产品规划/00-M3产品规划总览与开发计划.md) 盘点完整产品还缺什么、逐项怎么做与分期开发计划。
