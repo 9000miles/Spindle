@@ -1,7 +1,8 @@
 /** 详情抽屉：任务与角色共用外壳。任务显示派单原文，角色显示定义与记忆。 */
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useParams } from 'react-router-dom'
 import { useAsync } from './useAsync'
+import { useDismiss } from './useDismiss'
 import { api, type Organization, type RoleDetail, type RoleNode, type Task } from '../api'
 import { Button, ErrorNote, StatusDot } from './ui'
 import './drawer.css'
@@ -130,13 +131,7 @@ function DrawerShell({
   children: React.ReactNode
 }) {
   // 监听 document 而非抽屉节点，焦点在抽屉外也能用 Escape 关闭。
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  useDismiss(onClose)
 
   return (
     <div className="drawer-backdrop" onClick={onClose} role="presentation">

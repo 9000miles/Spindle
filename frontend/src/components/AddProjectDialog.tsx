@@ -1,7 +1,8 @@
 /** 统一添加项目弹窗：一个入口覆盖「载入已有 / 空目录新建 / 按现有内容接入 / 按名称新建」。 */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { api, type DirListing, type Project } from '../api'
 import { useAsync } from './useAsync'
+import { useDismiss } from './useDismiss'
 import { Button, ErrorNote, StatusDot } from './ui'
 import './dialog.css'
 
@@ -29,13 +30,7 @@ export default function AddProjectDialog({
   const [attaching, setAttaching] = useState<string | null>(null)
 
   // 监听 document 而非弹窗节点，焦点在弹窗外也能用 Escape 关闭。
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  useDismiss(onClose)
 
   const registered = useAsync(() => api.listProjects(), [])
   const registeredPaths = (registered.data?.projects ?? []).map((p) => p.path)

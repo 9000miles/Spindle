@@ -27,6 +27,7 @@ test('对话页用量条显示上下文用量，发一轮消息后上升', async
 
   const bar = page.getByRole('button', { name: '查看用量分项' })
   await expect(bar).toBeVisible({ timeout: 15000 })
+  const stream = page.getByRole('log', { name: '对话记录' })
   const before = parseTotal(await bar.innerText())
   expect(before, `用量条应显示数字，实际：${await bar.innerText()}`).toBeGreaterThanOrEqual(0)
 
@@ -36,14 +37,21 @@ test('对话页用量条显示上下文用量，发一轮消息后上升', async
   await expect(pop).toBeVisible()
   await expect(pop).toContainText('输入')
   await expect(pop).toContainText('缓存读')
+
+  // 点弹层以外任意位置（这里点对话记录区）应收起，不该一直挂着
+  await stream.click({ position: { x: 20, y: 20 } })
+  await expect(pop).toBeHidden()
+
+  // 再验一次键盘：展开后按 Esc 也要收起
   await bar.click()
+  await expect(pop).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(pop).toBeHidden()
 
   const stamp = `用量条检查-${Date.now()}`
   await composer.fill(`${stamp}：用一句话解释什么是缓存。`)
   await page.getByRole('button', { name: '发送', exact: true }).click()
 
-  const stream = page.getByRole('log', { name: '对话记录' })
   const reply = stream.locator(`.msg-user:has-text("${stamp}") + .msg-assistant:not(.msg-live)`)
   await expect(reply).toBeVisible({ timeout: 180000 })
   await expect(reply.locator('.msg-text')).not.toHaveText('', { timeout: 30000 })

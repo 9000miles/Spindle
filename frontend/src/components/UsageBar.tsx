@@ -1,6 +1,7 @@
 /** 对话页头部用量条：显示上下文用量四项分项与占用率，临近窗口变色提醒压缩。 */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type UsageSnapshot } from '../api'
+import { useDismiss } from './useDismiss'
 
 const EMPTY: UsageSnapshot = {
   token_in: 0,
@@ -33,6 +34,10 @@ interface Props {
 export default function UsageBar({ projectId, sessionId, revision }: Props) {
   const [usage, setUsage] = useState<UsageSnapshot>(EMPTY)
   const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  // 弹层浮在对话流上，点别处或按 Esc 就该收起，否则会一直挡着。
+  useDismiss(() => setOpen(false), { active: open, root: rootRef })
 
   const refresh = useCallback(async () => {
     try {
@@ -56,7 +61,7 @@ export default function UsageBar({ projectId, sessionId, revision }: Props) {
         : '上下文用量'
 
   return (
-    <div className={`usage-bar ${usage.level}`} title={hint}>
+    <div className={`usage-bar ${usage.level}`} title={hint} ref={rootRef}>
       <span className="usage-track" aria-hidden="true">
         <span className="usage-fill" style={{ width: `${pct}%` }} />
       </span>
