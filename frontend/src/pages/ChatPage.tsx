@@ -264,7 +264,6 @@ export default function ChatPage() {
             running={session.running}
             loading={session.loading}
             blank={blank}
-            bottom={session.bottom}
           />
           <div className="composer">
             <ErrorNote error={session.error} />

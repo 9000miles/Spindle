@@ -41,14 +41,12 @@ export function MessageStream({
   running,
   loading,
   blank,
-  bottom,
 }: {
   messages: ChatMessage[]
   live: Live
   running: boolean
   loading: boolean
   blank: React.ReactNode
-  bottom: React.RefObject<HTMLDivElement | null>
 }) {
   // 只给真正的「我发的消息」打标记：通知类消息存成 user 但按系统样式渲染，没有锚点也不该占位。
   const mine = messages
@@ -67,6 +65,12 @@ export function MessageStream({
   /** 刚跳过去的那条：跳转后它就是「我正在看这条」，直到人自己滚动才交还给视口探测。 */
   const pin = useRef<string | null>(null)
   const pinnedLen = useRef(0)
+  /** 是否跟随底部：流式输出时只有人没往上翻才自动滚，否则会被一直拽回去。 */
+  const stick = useRef(true)
+  /** 到底部的判定余量：底部 10px padding 让 scrollIntoView 停在离 max 十像素处。 */
+  const BOTTOM_SLACK = 24
+  /** 上一次「我发的消息」条数：只有它增加才说明是人主动发话，才恢复跟随底部。 */
+  const lastUserCount = useRef(0)
 
   /** 按 DOM 真实位置量出每条消息在内容里的比例；轨道坐标与预览窗共用它。 */
   const measure = useCallback(() => {
@@ -119,7 +123,15 @@ export function MessageStream({
   useEffect(() => {
     const stream = streamRef.current
     if (!stream) return
-    stream.addEventListener('scroll', schedule, { passive: true })
+    // 跟随底部的前提是「人本来就停在底部」：往上翻看历史时，流式新内容不该把人拽回去。
+    const track = () => {
+      stick.current = stream.scrollTop + stream.clientHeight >= stream.scrollHeight - BOTTOM_SLACK
+    }
+    const onScroll = () => {
+      track()
+      schedule()
+    }
+    stream.addEventListener('scroll', onScroll, { passive: true })
     // 人自己滚（滚轮/触摸）就放弃跳转钉住的那条，交还视口探测；立刻重算一次，
     // 否则要等下一次滚动事件才更新高亮。不用 scroll 事件判断，否则 jump 自己的平滑滚动也会清掉钉子。
     const unpin = () => {
@@ -136,7 +148,7 @@ export function MessageStream({
     const observer = new ResizeObserver(schedule)
     observer.observe(stream)
     return () => {
-      stream.removeEventListener('scroll', schedule)
+      stream.removeEventListener('scroll', onScroll)
       stream.removeEventListener('wheel', unpin)
       stream.removeEventListener('touchstart', unpin)
       stream.removeEventListener('toggle', schedule, true)
@@ -146,6 +158,20 @@ export function MessageStream({
       frame.current = 0
     }
   }, [schedule])
+
+  // 新消息或流式增量到达时贴住底部；人已经往上翻就不动他正在看的内容。
+  // 只有「我自己发了消息」才恢复跟随：人主动发话说明他回到最新处了。
+  // 助手回复完成同样会追加消息，但那不该把人从正在读的历史里拽走。
+  useEffect(() => {
+    const stream = streamRef.current
+    if (!stream) return
+    if (mine.length !== lastUserCount.current) {
+      lastUserCount.current = mine.length
+      stick.current = true
+    }
+    if (!stick.current) return
+    stream.scrollTop = stream.scrollHeight
+  }, [mine.length, messages, live.text, live.thinking, live.tools.length, running])
 
   useEffect(() => {
     // 来了新消息就交还视口探测：人已经被带到新内容上，当前标记不该还停在刚才点的那条。
@@ -248,8 +274,6 @@ export function MessageStream({
             {running && !live.text && !live.thinking ? <p className="msg-text typing">正在想…</p> : null}
           </div>
         ) : null}
-
-        <div ref={bottom} />
       </div>
 
       {/* 轨道本身就是滚动条：在轨道上滚轮要滚对话，而不是滚一个独立的小列表。 */}

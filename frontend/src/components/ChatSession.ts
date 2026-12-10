@@ -52,7 +52,6 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const [usageRevision, setUsageRevision] = useState(0)
 
   const cursor = useRef(0)
-  const bottom = useRef<HTMLDivElement | null>(null)
   const membersRef = useRef(members)
   membersRef.current = members
   // 当前请求的会话标识；快速切换时旧请求回来必须丢弃，否则消息和游标串到新会话
@@ -194,10 +193,6 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     return () => source.close()
   }, [projectId, ready, append, sessionType, sessionId])
 
-  useEffect(() => {
-    bottom.current?.scrollIntoView({ block: 'end' })
-  }, [messages, live, running])
-
   const send = useCallback(async (overrideText?: string) => {
     // 建群补发时正文已存进 pending，不走 draft；其余情况照常用输入框内容
     const content = (overrideText ?? draft).trim()
@@ -234,6 +229,6 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   return {
     messages, live, running, draft, setDraft, loading, ready, error, model, connected, loadedType,
     sessionName, setSessionName, groupMembers, sessionId, usageRevision,
-    send, onKeyDown, bottom,
+    send, onKeyDown,
   }
 }
