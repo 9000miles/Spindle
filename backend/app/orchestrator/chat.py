@@ -165,6 +165,7 @@ class ChatService:
                 trace.record(event)
                 self._forward(run_id, event, session_id)
             proposal_id: str | None = None
+            proposal_ids: list[str] = []
             if self._session_type.startswith(GROUP_SESSION_PREFIX):
                 self._run_group(session_id, run_id, messages, resolved, session_model, effort)
                 return
@@ -215,11 +216,14 @@ class ChatService:
                     on_event=on_event,
                 )
                 proposal_id = turn.proposal_id
+                proposal_ids = turn.proposal_ids
                 text = turn.final_text
             text = text or "（这一轮没有输出）"
             payload: dict[str, Any] = {}
             if proposal_id:
                 payload["proposal_id"] = proposal_id
+            if proposal_ids:
+                payload["proposal_ids"] = proposal_ids
             # 思考与工具调用随消息一起落库：刷新页面后仍能回看这一轮怎么想的、动了哪些工具
             trace_payload = trace.payload()
             if trace_payload:
@@ -238,6 +242,7 @@ class ChatService:
                     "message_id": str(assistant.id),
                     "text": text,
                     "proposal_id": proposal_id,
+                    "proposal_ids": proposal_ids,
                     "trace": trace_payload,
                     "framework_status": check_framework(self._project_dir)[0],
                 },

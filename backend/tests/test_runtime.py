@@ -218,6 +218,31 @@ def test_commander_records_proposal(tmp_path: Path) -> None:
     assert created[0][2] == "需要一个执行者"
 
 
+def test_commander_records_all_proposals_in_one_turn(tmp_path: Path) -> None:
+    """一轮提交多份提案时每份 id 都要记录，聊天才能逐个给入口（Issue #10）。"""
+    counter = {"n": 0}
+
+    def propose(type_: str, files: list, reason: str) -> str:
+        counter["n"] += 1
+        return f"prop_{counter['n']}"
+
+    file_arg = [{"path": ".spindle/project.yaml", "content": "x"}]
+    result = commander.run_turn(
+        ScriptedChat(
+            replies=[
+                tool_call("c1", "propose_change", type="framework_create", reason="r1", files=file_arg),
+                tool_call("c2", "propose_change", type="framework_update", reason="r2", files=file_arg),
+                say("都提好了"),
+            ]
+        ),
+        project_dir=_project(tmp_path),
+        messages=[HumanMessage(content="设计组织")],
+        propose=propose,
+    )
+    assert result.proposal_ids == ["prop_1", "prop_2"]
+    assert result.proposal_id == "prop_1"  # 旧字段兼容：仍指向第一份
+
+
 def test_commander_rejects_empty_files(tmp_path: Path) -> None:
     result = commander.run_turn(
         ScriptedChat(

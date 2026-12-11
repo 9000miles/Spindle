@@ -249,6 +249,8 @@ export interface ChatMessage {
   /** who/who_title 供群聊逐条回复显示角色名；kind 标记主持消息；trace 是这一轮的过程记录。 */
   payload: {
     proposal_id?: string
+    /** 一轮多份提案时逐个给入口；单份时只有 proposal_id。 */
+    proposal_ids?: string[]
     error?: string
     who?: string
     who_title?: string

@@ -172,11 +172,12 @@ def run_turn(
     on_event: agent.EventSink | None = None,
 ) -> "TurnResult":
     """跑一轮总指挥；messages 是完整对话历史，tasks 在框架有效时注入。"""
-    created: dict[str, str] = {}
+    # 一轮可能提交多份提案：按提交顺序全记下来，不能只留最后一份（Issue #10）。
+    created: list[str] = []
 
     def record(type_: str, files: list[dict[str, str]], reason: str) -> str:
         proposal_id = propose(type_, files, reason)
-        created["id"] = proposal_id
+        created.append(proposal_id)
         return proposal_id
 
     result = agent.run(
@@ -190,17 +191,19 @@ def run_turn(
     )
     return TurnResult(
         final_text=result.final_text,
-        proposal_id=created.get("id"),
+        proposal_id=created[0] if created else None,
+        proposal_ids=created,
         events=result.events,
     )
 
 
 @dataclass
 class TurnResult:
-    """一轮的结论：正文与（可能有的）提案 id。"""
+    """一轮的结论：正文与本轮产生的全部提案 id（proposal_id 为第一份，兼容旧调用方）。"""
 
     final_text: str
     proposal_id: str | None = None
+    proposal_ids: list[str] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
 
 
