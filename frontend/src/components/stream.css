@@ -121,6 +121,12 @@
   min-height: 24px;
 }
 .msg-proposal a:hover { color: var(--accent-hi); }
+/* 一轮多份提案：纵向排列，每份各占一行入口。 */
+.msg-proposal-multi {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.msg-proposal-multi .label { flex-basis: 100%; }
 
 /* Markdown：像 dsh 一样完整可用，但配色仍遵守灰黑克制风格。 */
 .md { font-size: 15px; line-height: 1.7; }

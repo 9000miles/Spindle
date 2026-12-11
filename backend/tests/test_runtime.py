@@ -218,6 +218,31 @@ def test_commander_records_proposal(tmp_path: Path) -> None:
     assert created[0][2] == "需要一个执行者"
 
 
+def test_commander_records_all_proposals_in_one_turn(tmp_path: Path) -> None:
+    """一轮提交多份提案时每份 id 都要记录，聊天才能逐个给入口（Issue #10）。"""
+    counter = {"n": 0}
+
+    def propose(type_: str, files: list, reason: str) -> str:
+        counter["n"] += 1
+        return f"prop_{counter['n']}"
+
+    file_arg = [{"path": ".spindle/project.yaml", "content": "x"}]
+    result = commander.run_turn(
+        ScriptedChat(
+            replies=[
+                tool_call("c1", "propose_change", type="framework_create", reason="r1", files=file_arg),
+                tool_call("c2", "propose_change", type="framework_update", reason="r2", files=file_arg),
+                say("都提好了"),
+            ]
+        ),
+        project_dir=_project(tmp_path),
+        messages=[HumanMessage(content="设计组织")],
+        propose=propose,
+    )
+    assert result.proposal_ids == ["prop_1", "prop_2"]
+    assert result.proposal_id == "prop_1"  # 旧字段兼容：仍指向第一份
+
+
 def test_commander_rejects_empty_files(tmp_path: Path) -> None:
     result = commander.run_turn(
         ScriptedChat(
@@ -263,6 +288,43 @@ def test_system_prompt_reports_framework_status(tmp_path: Path) -> None:
     prompt = commander.build_system_prompt(_project(tmp_path))
     assert "missing" in prompt
     assert "read_framework_schema" in prompt
+
+
+def test_system_prompt_requires_complete_framework_create(tmp_path: Path) -> None:
+    """框架缺失时提示词要求一次性提交完整框架，不拆碎片（Issue #7）。"""
+    prompt = commander.build_system_prompt(_project(tmp_path))
+    assert "一次性提交一份完整的 framework_create" in prompt
+    assert "不要拆成" in prompt
+
+
+def test_propose_change_returns_validation_error(tmp_path: Path) -> None:
+    """提案校验失败时把错误回给模型，让它补齐文件再提（Issue #7）。"""
+    from app.bootstrap.schema import FrameworkError
+
+    def bad_propose(type_: str, files: list, reason: str) -> str:
+        raise FrameworkError(["缺少 organization.yaml"])
+
+    result = commander.run_turn(
+        ScriptedChat(
+            replies=[
+                tool_call(
+                    "c1",
+                    "propose_change",
+                    type="framework_create",
+                    reason="r",
+                    files=[{"path": ".spindle/project.yaml", "content": "x"}],
+                ),
+                say("我补齐再提"),
+            ]
+        ),
+        project_dir=_project(tmp_path),
+        messages=[HumanMessage(content="设计组织")],
+        propose=bad_propose,
+    )
+    assert result.proposal_id is None
+    results = [e for e in result.events if e["kind"] == "tool.result"]
+    assert "提案校验未通过" in results[0]["result"]
+    assert "缺少 organization.yaml" in results[0]["result"]
 
 
 def test_schema_lists_required_rules() -> None:

@@ -438,14 +438,35 @@ function MessageRow({
       {who ? <div className="label msg-who">{who}</div> : null}
       {trace.length ? <TraceBlock steps={trace} /> : null}
       <div className="msg-text"><ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown></div>
-      {message.payload?.proposal_id ? (
-        <p className="msg-proposal">
-          <span className="label">提案</span>
-          <Link className="mono" to={`proposals/${message.payload.proposal_id}`}>
-            {message.payload.proposal_id} · 查看变更 →
-          </Link>
-        </p>
-      ) : null}
+      {(() => {
+        const ids = message.payload?.proposal_ids?.length
+          ? message.payload.proposal_ids
+          : message.payload?.proposal_id
+            ? [message.payload.proposal_id]
+            : []
+        if (ids.length === 0) return null
+        if (ids.length === 1) {
+          return (
+            <p className="msg-proposal">
+              <span className="label">提案</span>
+              <Link className="mono" to={`proposals/${ids[0]}`}>
+                {ids[0]} · 查看变更 →
+              </Link>
+            </p>
+          )
+        }
+        // 一轮多份提案：逐个给入口，别只挂最后一份（Issue #10）。
+        return (
+          <div className="msg-proposal msg-proposal-multi">
+            <span className="label">本轮共 {ids.length} 份提案</span>
+            {ids.map((id) => (
+              <Link key={id} className="mono" to={`proposals/${id}`}>
+                {id} · 查看变更 →
+              </Link>
+            ))}
+          </div>
+        )
+      })()}
     </div>
   )
 }

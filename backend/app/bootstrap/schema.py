@@ -30,8 +30,10 @@ class FrameworkError(ValueError):
     """框架校验失败；errors 保存全部问题，便于一次性提示修复。"""
 
     def __init__(self, errors: list[str]) -> None:
-        super().__init__("；".join(errors))
-        self.errors = errors
+        # 保序去重：同类问题（多个角色各缺一份文件）在展示层不该重复刷屏。
+        unique = list(dict.fromkeys(errors))
+        super().__init__("；".join(unique))
+        self.errors = unique
 
 
 @dataclass(frozen=True)
@@ -117,19 +119,26 @@ def load_framework(project_dir: Path) -> Framework:
     )
     return Framework(project=project, root=root, roles=resolved)
 
-def _read_yaml(path: Path, errors: list[str], *, required: bool) -> dict[str, Any] | None:
-    """读 YAML；文件缺失时按 required 记录错误或直接返回 None。"""
+def _read_yaml(
+    path: Path, errors: list[str], *, required: bool, label: str | None = None
+) -> dict[str, Any] | None:
+    """读 YAML；文件缺失时按 required 记录错误或直接返回 None。
+
+    label 给错误带上角色身份（如 roles/qa/role.yaml），避免多个角色报出一模一样的
+    「缺少 role.yaml」，人无法从提示里看出该补哪个角色。
+    """
+    name = label or path.name
     if not path.is_file():
         if required:
-            errors.append(f"缺少 {path.name}")
+            errors.append(f"缺少 {name}")
         return None
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        errors.append(f"{path.name} 无法解析：{exc}")
+        errors.append(f"{name} 无法解析：{exc}")
         return None
     if not isinstance(data, dict):
-        errors.append(f"{path.name} 必须是映射结构")
+        errors.append(f"{name} 必须是映射结构")
         return None
     return data
 
@@ -223,7 +232,7 @@ def _validate_role_files(
 
     for role in roles:
         path = roles_dir / role.id / "role.yaml"
-        definition = _read_yaml(path, errors, required=True)
+        definition = _read_yaml(path, errors, required=True, label=f"roles/{role.id}/role.yaml")
         if definition is None:
             continue
         definitions[role.id] = definition

@@ -232,6 +232,9 @@ export function useChatSession(projectId: string, sessionType: string, members: 
             run_id: event.run_id,
             payload: {
               ...(payload.proposal_id ? { proposal_id: String(payload.proposal_id) } : {}),
+              ...(Array.isArray(payload.proposal_ids) && payload.proposal_ids.length
+                ? { proposal_ids: payload.proposal_ids.map(String) }
+                : {}),
               ...(trace?.steps?.length ? { trace } : {}),
             },
             created_at: event.created_at,
