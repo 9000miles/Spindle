@@ -19,6 +19,8 @@ argument-hint: "[issue 编号，如 12 或 #12；留空则先拉取列表让人�
   等人确认才动手。需求不清楚、Issue 描述含糊、方案有多种走法时，先提问，不许用假设代替提问。
 - **补充内容必须一起看**：Issue 正文往往不是全部，评论里常有后来补的复现步骤、截图、证据和纠正；正文和评论一起读，
   评论里的图片/链接要打开看，不能只读文字就下结论。两者冲突时按最新补充为准，仍拿不准就问人。
+  **被重新打开（reopened）的 Issue 尤其要看**：关掉后又打开，通常意味着上轮修复被打回或有了新证据；
+  必须查事件历史确认 reopen，并把 reopen 之后的评论/证据按最新补充读全，别以为「关了就完事」。
 - **修的是产品代码，不是测试报告**：beta-user 的沙盒只测不改；本 skill 在当前仓库根（会话工作目录）真改代码。
   一次只处理本次相关的 Issue，不夹带无关修改。
 - **遵守 AGENTS.md 全流程**：ponytail 模式、分层架构红线、写路径锁、人确认节点等一概不变。
@@ -36,6 +38,7 @@ argument-hint: "[issue 编号，如 12 或 #12；留空则先拉取列表让人�
   - 拉列表：`& $gh issue list --state all --limit 30`
   - 看详情（正文 + 全部评论）：`& $gh issue view <编号> --json number,title,body,comments`。
     **不要用 `--comments`**：它只在人盯着终端时同时显示正文和评论，输出被程序接走（本工具抓输出即属此情况）时只返回评论，正文会被吞掉。
+  - 查 reopen 历史：`& $gh api repos/9000miles/Spindle/issues/<编号>/events --jq 'map(.event) | join(",")'`。出现 `reopened` 就是被打回过：必须把 reopen 之后的新评论/证据读全，按最新补充走，别按旧正文修。
 - 主工作区 = 会话当前目录（仓库根，应在 `dev` 分支）；后端 8765、前端 5173、state.db 在 `workspace/`，这些是项目事实，不随机器变。
 - beta-user 沙盒 worktree 在主仓库同级目录 `<仓库根>\..\Spindle-beta-user`（如主区 `G:\Spindle` 则为 `G:\Spindle-beta-user`）。
   beta-user 的证据都在它的 `workspace\evidence\` 与 `BETA-NOTES.md` 里，路径可直接打开；这些文档由体验官提交在 `beta-user` 分支，主区默认看不到——按路径打不开时用 `git show beta-user:<仓库内相对路径>` 从该分支取。
