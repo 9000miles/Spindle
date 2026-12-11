@@ -81,7 +81,7 @@
 - 添加项目弹窗文案「选中目录后自动判断该做什么」与交互不符：目录行点击是进入，真正接入要按「进入」按钮，没有「选中」态。
 - 卡片上的项目路径会在任意字符处折行（`mxiepa` / `vb`），mono 路径可读性一般。
 - 失败/成功提示：对话失败时以普通 assistant 消息呈现，刷新前后都能看到；未配置模型时输入区模型按钮只剩一条横杠（配置正确后正常显示模型 id）。
-- B6 证据：`workspace/evidence/round1-api-snapshot.json` 里 `prop_ba169a47d42f6` 的 `file_paths` 只有 `project.yaml` + `organization.yaml`，organization 登记了 4 个角色却没有任何 `roles/<id>/role.yaml`；`bootstrap/schema.py::_validate_role_files` 要求每个角色必须有 role.yaml，而 `ProposalService.create` 入库前只做路径/文件非空校验，不跑框架校验。批准后 `apply_changes` 的 rehearsal 会失败并标记 failed（本轮未走批准流程，未实际验证失败路径）。
+- B6 证据：`workspace/evidence/round1-api-snapshot.json` 里 `prop_2f8b5e7b1a4996cf` 的 `file_paths` 只有 `project.yaml` + `organization.yaml`，organization 登记了 4 个角色却没有任何 `roles/<id>/role.yaml`；`bootstrap/schema.py::_validate_role_files` 要求每个角色必须有 role.yaml，而 `ProposalService.create` 入库前只做路径/文件非空校验，不跑框架校验。批准后 `apply_changes` 的 rehearsal 会失败并标记 failed（本轮未走批准流程，未实际验证失败路径）。另一份 `prop_ba169023a47d42f6` 带全 4 个 `role.yaml`。
 
 ## 存疑池
 
@@ -94,7 +94,7 @@
 
 ## 下轮计划
 
-- 提案页：确认 `mxif1wqt` 的框架提案（两份 pending：`prop_ba169...` 预计因缺 role.yaml 失败，`prop_2f8b...` 带全角色文件；先确认失败路径是否给人话，再确认有效的那份），确认后回到对话页看角色数、@ 列表、群聊入口。
+- 提案页：确认 `mxif1wqt` 的框架提案（两份 pending：`prop_2f8b...` 预计因缺 role.yaml 失败，`prop_ba169...` 带全角色文件；先确认失败路径是否给人话，再确认有效的那份），确认后回到对话页看角色数、@ 列表、群聊入口。
 - 复测 B6：批准不完整提案应失败且保留原文件——验证错误文案和提案状态是否符合预期。
 - 复测存疑池「多轮 bootstrap 重复提案」：提案确认后再发消息，是否还会持续生成提案；以及两份 pending 的取舍体验。
 - 任务页/验收页按范围放开后再测（本轮未碰，不当缺陷）。

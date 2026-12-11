@@ -3,7 +3,7 @@
  *
  * 运行（沙盒）：
  *   $env:SPINDLE_E2E_BASE_URL='http://127.0.0.1:5174'
- *   pnpm exec playwright test e2e/beta-newproject-chat.spec.ts
+ *   node node_modules/@playwright/test/cli.js test e2e/beta-newproject-chat.spec.ts
  *
  * 用例顺序依赖：用例 1 通过 UI 建项目并把项目 ID 传给后续用例；
  * 用例 2/3 若拿不到项目 ID 会标记跳过。
