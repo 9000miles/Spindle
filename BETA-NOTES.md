@@ -141,3 +141,33 @@
 - 需要你决策下一步：A) 先修 #7/B7 让模型能产出可通过校验的提案，再新建项目走通确认；B) 我在沙盒里手工补一份合法提案（仅沙盒数据，不改产品代码）推进后续体验；C) 先跳过第 3 轮，继续测第 7 轮设置/项目管理等不依赖框架确认的页面。
 
 （注：本文件前面第 1 轮部分存在编码乱码，后续需整理；第 2 轮记录以本段为准。）
+
+
+---
+
+## 第 3 轮（bootstrap 再次尝试，2026-12-11，追加）
+
+范围：按你的要求走 C，在 mxiepavb（已有空项目）里再次触发总指挥设计框架。
+
+### 实测结果
+
+- 入口：/projects/mxiepavb 对话页，发送“请先看看这个项目，然后帮我设计一套合适的角色组织框架”。
+- 模型真实调用成功（nvidia/nemotron-3.5-lightning-30b-a3b），有思考轨迹和工具调用。
+- 但总指挥把一次 bootstrap 拆成了 4 份提案（都 pending、都入库）：
+  1. prop_ed7dab9e2d6385ed framework_create：只有 .spindle/project.yaml（缺 organization.yaml / roles）
+  2. prop_6dae10879d24b08c organization_update：只有 .spindle/organization.yaml（1 个 root-1）
+  3. prop_7e93a57c70ce06a8 role_create：root-1 role.yaml（boundaries.write 是字符串，不是列表）
+  4. prop_afd1fdcd52f931bf role_create：executor-1 role.yaml（boundaries.write 是字符串，不是列表）
+- 聊天消息里只挂了最后一个提案链接（prop_afd1fdcd52f931bf · 查看变更），另外 3 份只能去提案列表页才看得到。
+- 提案列表页能看到 4 份 pending，但类型/内容对新项目来说不成套、不可按正常顺序确认。
+
+### 发现清单（待你挑是否建 Issue）
+
+- B10 P2：空项目 bootstrap 被拆成多份碎片提案（framework_create 不完整 + organization_update/role_create 混入），且系统全部接受入库；用户无法按正常流程一次确认出可用框架。根因与 #7 同类（入库前缺少完整性/上下文校验），也暴露模型工具使用约束不足。证据：beta3-05-proposals-list.png、beta3-06-chat-after.png、DB change_proposals 记录。
+- B11 P3：一轮里实际创建了 4 份提案，但聊天气泡只显示最后 1 个“查看变更”链接，其余 3 份无入口提示。证据：beta3-06-chat-after.png（消息只链到 prop_afd1fdcd52f931bf）。
+- 再次确认 B7：本轮生成的 role.yaml 里 boundaries.write 仍是字符串，不是列表。
+
+### 阻塞
+
+- mxiepavb 也被 4 份碎片提案卡住（未初始化）。目前两个测试项目都没有可用框架。
+- 第 3 轮“框架就绪后的对话工作台”及后续依赖框架的流程，无法通过自然路径继续；除非你允许我在沙盒里手工造一份合法提案/框架数据（仅沙盒），或先修 #7/B7/B10。
