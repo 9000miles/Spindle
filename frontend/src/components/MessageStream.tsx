@@ -401,6 +401,17 @@ function MessageRow({
   highlighted?: boolean
   rowRef?: (el: HTMLDivElement | null) => void
 }) {
+  if (message.payload?.kind === 'context_fold') {
+    // 调试卡片只展示摘要与节省量：原文不进前端消息流，刷新即消失
+    const saved = Number((message.payload as Record<string, unknown> | null)?.tokens_saved ?? 0)
+    return (
+      <div className="context-fold-card">
+        <div className="label">上下文已压缩</div>
+        <p className="context-fold-summary">{message.content}</p>
+        <div className="context-fold-meta">节省 {saved} token</div>
+      </div>
+    )
+  }
   if (message.kind === 'system') {
     return <p className="msg-system">{message.content}</p>
   }

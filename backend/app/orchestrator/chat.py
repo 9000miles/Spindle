@@ -142,6 +142,7 @@ class ChatService:
 
                 compactor = ContextCompactor(
                     events=self._events,
+                    publish=self._publish,
                     project_id=self._project_id,
                     summarize=lambda msgs, before: summarize_messages(
                         resolved, msgs, tokens_before=before, tags=usage_tags
