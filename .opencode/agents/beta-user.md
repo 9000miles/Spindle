@@ -69,8 +69,15 @@ pnpm.cmd dev
 cd backend
 $env:SPINDLE_PORT=8766
 $env:SPINDLE_HOME='G:\temp\spindle-lab\workspace'
+# key 在用户环境变量里，但进程环境可能没刷新，必须显式从注册表读（不打印值）
+$env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDIA_API_KEY','User')
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8766
 ```
+
+需要测上下文折叠这类阈值敏感功能时，可在沙盒后端启动前加 `$env:SPINDLE_TEST_MODE='1'` 和对应阈值覆盖（如 `$env:SPINDLE_TEST_FOLD_WINDOW='500'`）——这是你独立的后端，不影响主区任何服务。
+
+查重用的 gh 可能不在 PATH，用全路径调用：
+`& "$env:ProgramFiles\GitHub CLI\gh.exe" issue list --repo 9000miles/Spindle --state all`
 
 起服务前确认 8766 / 5174 空闲（被占就换端口并上报）。**测完必须把两个进程杀掉**，不留僵尸（按端口找进程停掉）。服务起不来就标 `BLOCKED` 汇报，不硬改环境。依赖已装好；沙盒被重置时才需要：前端 `pnpm.cmd install`，后端 `uv venv --python 3.12 .venv` + `uv pip install -e ".[dev]"`。
 
