@@ -157,8 +157,8 @@ def test_approve_unknown_proposal_returns_400(client: TestClient) -> None:
     assert "不存在" in response.json()["detail"]
 
 
-def test_approve_broken_framework_reports_errors(client: TestClient) -> None:
-    """只提交 project.yaml：落盘校验失败，状态 failed 并带原因。"""
+def test_create_broken_framework_rejected(client: TestClient) -> None:
+    """只提交 project.yaml：入库前就返回 400 并带框架错误，不再产生坏提案。"""
     response = client.post(
         "/api/projects/demo/proposals",
         json={
@@ -167,11 +167,12 @@ def test_approve_broken_framework_reports_errors(client: TestClient) -> None:
             "reason": "不完整",
         },
     )
-    proposal = response.json()
-    approved = client.post(f"/api/proposals/{proposal['id']}/approve", json={"decided_by": "human"})
-    assert approved.status_code == 200
-    assert approved.json()["status"] == "failed"
-    assert approved.json()["error"]
+    assert response.status_code == 400
+    body = response.json()
+    assert "organization.yaml" in body["detail"] + str(body.get("errors"))
+    # 没有提案入库
+    listed = client.get("/api/projects/demo/proposals").json()
+    assert listed["proposals"] == []
 
 
 def test_cross_site_origin_still_blocked(client: TestClient) -> None:

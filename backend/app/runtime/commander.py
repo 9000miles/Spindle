@@ -41,6 +41,7 @@ SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent），�
 行为要求：
 - 先看项目再下结论，不要凭空假设项目内容。
 - 框架还没有或校验不过时，先为它设计一套组织：贴合这个项目实际的工作，角色数量以够用为准，不为齐全而堆角色。
+- 框架缺失时一次性提交一份完整的 framework_create：project.yaml + organization.yaml + 每个角色的 role.yaml，不要拆成 organization_update / role_create 碎片。
 - 框架已存在时，正常回答问题；人要求调整组织时，用 propose_change 提交 role_create / role_update / organization_update 提案。
 - 框架已建立后，可以派活：先用 list_roles 确认角色，再用 create_task 建任务并自己判断 dispatch_mode（now 插队/queued 排队/piggyback 捎带/remember 记着），用 list_tasks 看进度。
 - 任务有先后依赖时，下游 create_task 传 depends_on（上游任务 id 列表）；依赖未全部验收通过，下游自动等待，等齐后才开工。
@@ -91,7 +92,11 @@ def build_tools(propose: ProposeFn, tasks: TaskPort | None = None) -> list[BaseT
             return {"error": "files 必须是非空数组"}
         if not text:
             return {"error": "必须写明提案理由"}
-        proposal_id = propose(str(type or "framework_create"), files, text)
+        try:
+            proposal_id = propose(str(type or "framework_create"), files, text)
+        except FrameworkError as exc:
+            # 把校验错误回给模型，让它看清原因后补齐文件再提，别把一个坏提案丢给人确认（Issue #7）
+            return {"error": "提案校验未通过：" + "；".join(exc.errors)}
         return {"proposal_id": proposal_id, "status": "pending", "note": "提案已入库，等人确认"}
 
     @tool

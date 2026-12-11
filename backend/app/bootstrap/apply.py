@@ -12,7 +12,14 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.bootstrap.schema import SPINDLE_DIR, FrameworkError, check_framework, load_framework
+from app.bootstrap.schema import (
+    FRAMEWORK_INVALID,
+    FRAMEWORK_VALID,
+    SPINDLE_DIR,
+    FrameworkError,
+    check_framework,
+    load_framework,
+)
 
 BACKUP_ROOT = "runtime/backups"
 
@@ -41,7 +48,7 @@ def apply_changes(project_dir: Path, changes: list[FileChange]) -> list[str]:
 
     project_dir = project_dir.resolve()
     _validate_targets(project_dir, changes)
-    _rehearse(project_dir, changes)
+    _rehearse(project_dir, changes)  # 应用只要不把框架弄成 invalid 即可
 
     # 修复已有框架时先整体备份，出问题能人工回退
     if (project_dir / SPINDLE_DIR).is_dir():
@@ -56,7 +63,21 @@ def apply_changes(project_dir: Path, changes: list[FileChange]) -> list[str]:
     return written
 
 
-def _rehearse(project_dir: Path, changes: list[FileChange]) -> None:
+def validate_proposal(project_dir: Path, changes: list[FileChange]) -> None:
+    """入库前预检：模拟应用后框架必须完整有效，坏提案当场挡住。
+
+    与 apply 复用同一套 rehearsal：差别只在验收标准——入库要 valid（不能留半套），
+    应用只要不 invalid（允许缺角色的增量修复）。
+    """
+    if not changes:
+        raise FrameworkError(["提案没有任何文件变更"])
+    _validate_targets(project_dir, changes)
+    _rehearse(project_dir, changes, require_valid=True)
+
+
+def _rehearse(
+    project_dir: Path, changes: list[FileChange], *, require_valid: bool = False
+) -> None:
     """在临时目录里复制现有框架、写入变更并校验；不合法就抛错，真实目录不动。"""
     with tempfile.TemporaryDirectory(prefix="spindle-rehearse-") as tmp:
         stage = Path(tmp) / "project"
@@ -71,8 +92,11 @@ def _rehearse(project_dir: Path, changes: list[FileChange]) -> None:
             target.write_text(change.content, encoding="utf-8", newline="\n")
 
         status, errors = check_framework(stage)
-        if status == "invalid":
-            raise FrameworkError([f"提案应用后会校验失败：{err}" for err in errors])
+        if status == FRAMEWORK_INVALID or (require_valid and status != FRAMEWORK_VALID):
+            if not errors:
+                errors = ["应用后框架不完整（缺少必要的框架文件）"]
+            prefix = "提案入库校验失败：" if require_valid else "提案应用后会校验失败："
+            raise FrameworkError([f"{prefix}{err}" for err in errors])
 
 
 def _skip_runtime(spindle_dir: Path):

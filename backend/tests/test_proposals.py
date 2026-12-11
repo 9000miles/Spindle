@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.bootstrap.apply import FileChange
-from app.bootstrap.schema import FRAMEWORK_VALID, check_framework
+from app.bootstrap.schema import FRAMEWORK_VALID, FrameworkError, check_framework
 from app.domain.proposal import ProposalError
 from app.orchestrator.proposals import ProposalService
 from app.storage.proposals import ProposalStore
@@ -86,11 +86,15 @@ def test_edit_recomputes_diff(service: ProposalService) -> None:
     )
     edited = service.edit(
         proposal.id,
-        [{"path": ".spindle/project.yaml", "content": PROJECT_YAML.replace("demo", "demo2")}],
+        [
+            {"path": ".spindle/project.yaml", "content": PROJECT_YAML.replace("demo", "demo2")},
+            {"path": ".spindle/organization.yaml", "content": ORGANIZATION_YAML},
+            {"path": ".spindle/roles/commander/role.yaml", "content": COMMANDER_ROLE},
+        ],
     )
     assert edited.edited_at is not None
     assert "demo2" in edited.diff
-    assert len(edited.files) == 1
+    assert len(edited.files) == 3
 
 
 def test_approve_applies_framework(service: ProposalService) -> None:
@@ -103,18 +107,64 @@ def test_approve_applies_framework(service: ProposalService) -> None:
     assert check_framework(service.project_dir)[0] == FRAMEWORK_VALID
 
 
-def test_approve_invalid_framework_marks_failed(service: ProposalService) -> None:
-    """缺 organization.yaml 的提案能入库，但落盘校验失败必须标记 failed。"""
+def test_create_rejects_incomplete_framework(service: ProposalService) -> None:
+    """缺 organization.yaml 的提案入库前就被拦住，不再产生「看着能确认」的坏提案。"""
+    with pytest.raises(FrameworkError, match="缺少 organization.yaml"):
+        service.create(
+            project_id="demo",
+            type="framework_create",
+            files=[{"path": ".spindle/project.yaml", "content": PROJECT_YAML}],
+            reason="不完整",
+        )
+    # 入库失败不落库、不写磁盘
+    assert service._store.list_for_project("demo", "pending") == []
+    assert not (service.project_dir / ".spindle").exists()
+
+
+def test_create_rejects_bad_boundaries_shape(service: ProposalService) -> None:
+    """boundaries.write 写成字符串（而非列表）同样在入库前被拦住。"""
+    bad = [
+        {"path": ".spindle/project.yaml", "content": PROJECT_YAML},
+        {"path": ".spindle/organization.yaml", "content": ORGANIZATION_YAML},
+        {
+            "path": ".spindle/roles/commander/role.yaml",
+            "content": COMMANDER_ROLE.replace(
+                'write: [".spindle/roles/commander/MEMORY.md"]',
+                'write: ".spindle/roles/commander/MEMORY.md"',
+            ),
+        },
+    ]
+    with pytest.raises(FrameworkError):
+        service.create(
+            project_id="demo", type="framework_create", files=bad, reason="形状错"
+        )
+    assert service._store.list_for_project("demo", "pending") == []
+
+
+def test_create_rejects_fragment_on_empty_project(service: ProposalService) -> None:
+    """空项目上只提交 organization.yaml 的碎片提案应被拒（必须先有完整框架）。"""
+    with pytest.raises(FrameworkError):
+        service.create(
+            project_id="demo",
+            type="organization_update",
+            files=[{"path": ".spindle/organization.yaml", "content": ORGANIZATION_YAML}],
+            reason="碎片",
+        )
+    assert service._store.list_for_project("demo", "pending") == []
+
+
+def test_edit_rejects_broken_framework(service: ProposalService) -> None:
+    """编辑提案同样不能把它改成坏框架。"""
     proposal = service.create(
-        project_id="demo",
-        type="framework_create",
-        files=[{"path": ".spindle/project.yaml", "content": PROJECT_YAML}],
-        reason="不完整",
+        project_id="demo", type="framework_create", files=FILES, reason="首次"
     )
-    failed = service.approve(proposal.id, decided_by="human")
-    assert failed.status == "failed"
-    assert failed.error
-    assert check_framework(service.project_dir)[0] != FRAMEWORK_VALID
+    with pytest.raises(FrameworkError):
+        service.edit(
+            proposal.id,
+            [{"path": ".spindle/project.yaml", "content": PROJECT_YAML}],
+        )
+    # 编辑失败保留原 files
+    assert len(service._store.get(proposal.id).files) == 3
 
 
 def test_reject_leaves_disk_untouched(service: ProposalService) -> None:

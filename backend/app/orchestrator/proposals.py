@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.bootstrap.apply import FileChange, apply_changes
+from app.bootstrap.apply import FileChange, apply_changes, validate_proposal
 from app.bootstrap.diff import render_diff
 from app.domain.proposal import (
     PROPOSAL_TYPES,
@@ -52,6 +52,8 @@ class ProposalService:
             raise ProposalError("提案必须包含至少一个文件变更")
 
         changes = _to_changes(files)
+        # 入库前校验：坏提案当场挡住，别等用户点确认才失败（Issue #7）
+        validate_proposal(self._project_dir, changes)
         diff = render_diff(self._project_dir, changes)
         return self._store.create(
             project_id=project_id,
@@ -65,6 +67,8 @@ class ProposalService:
     def edit(self, proposal_id: str, files: list[dict]) -> Proposal:
         """人编辑提案内容后重算 diff；写入前不碰磁盘。"""
         changes = _to_changes(files)
+        # 编辑同样不能把提案改成坏框架（Issue #7）
+        validate_proposal(self._project_dir, changes)
         diff = render_diff(self._project_dir, changes)
         return self._store.replace_files(proposal_id, files, diff)
 
