@@ -193,3 +193,23 @@
 
 ### 下一步
 - 继续第 4/5/6 轮：框架就绪后的对话工作台细项、总指挥编排主链、验收/复盘/任务动作。
+
+
+---
+
+## 第 5 轮：对话工作台细项 + 编排主链冒烟（2026-12-11，追加）
+
+### 对话工作台（project 6，框架就绪）
+- 模型选择器可打开，显示当前模型（nvidia/nemotron-3.5-lightning-30b-a3b）。OK。
+- 思考档位选择器可打开，显示“正在探测该模型支持的档位...”后出现“默认/交给厂商”。OK（探测有短暂等待）。
+- 用量条可见并更新（观察到 29.3% -> 32.8%）。OK。
+- 运行中刷新：会话内容保留，状态恢复（看到“运行中/思考中”继续）。OK。
+- 观察：运行中未见可点击的停止/中断按钮（可见按钮为总指挥/用量/@/模型/默认/发送/侧栏；“中断 / 附件（即将支持）”只是输入提示文案）。待再确认是否设计如此或遗漏。
+
+### 编排主链冒烟
+- 让总指挥创建任务：创建 README.md（executor-1 执行，checker-1 审查，now）。
+- 结果：task_eddff525caf6 已创建，状态 supervising，attempt=3；项目目录里没有 README.md；supervision detail 为空（无 review/summary/artifacts）。说明任务链路有推进但结果未落地、状态对用户不够可解释（待深挖：是模型执行问题还是产品流转/反馈问题）。
+
+### 证据
+- workspace/evidence/round4b-01-initial.png ~ round4b-07-running-check.png
+- workspace/evidence/round5-01-tasks-tab.png
