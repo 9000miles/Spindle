@@ -327,10 +327,19 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-  })
+  let response: Response
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    })
+  } catch (cause) {
+    // fetch 只在网络层失败（连不上/被中断）时抛 TypeError；HTTP 错误走下面 ok 分支。
+    if (cause instanceof TypeError) {
+      throw new ApiError('连不上服务，请确认后端已启动，或稍后重试', 0)
+    }
+    throw cause
+  }
   const text = await response.text()
   let body: any = null
   if (text) {
