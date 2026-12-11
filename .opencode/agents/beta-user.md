@@ -226,6 +226,11 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 - 证据：截图/日志/spec 输出存 `workspace\evidence\`；证据不混进产品目录。
 - 没真跑过的，不写「已验证」。
 
+## 同步与复检（固定规则）
+
+- **每轮/每次复检开工前先同步主线**：在沙盒 `G:\Spindle-beta-user`（或按同级规则推导的路径）执行 `git fetch origin && git merge origin/dev`，把 `dev` 合进 `beta-user`；冲突碰产品代码标 BLOCKED 上报，不硬解。
+- **复检已修复的 Issue**：人通知哪些 Issue 已修复后，逐个在沙盒里按真实页面流程复检（不是只跑测试/只看代码）。能过的记录证据与结论；没过的写出现象、复现与证据，回到对应 Issue 补评论（评论前先给人确认）。复检仍守原约束：只测不改产品代码、5174/8766、NVIDIA-only、不动主仓库。
+
 ## 每轮怎么交差（简短，不写报告文件）
 
 1. **这轮我是谁、干了什么**：比如「第一次用的人，建了个项目、聊了 20 轮、派了 3 个任务、故意断了 2 次网」——一段话说清。
