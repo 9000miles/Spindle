@@ -92,7 +92,6 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 - **数据核对**：用沙盒后端 venv 的 python 读 `workspace/state.db`（标准库 sqlite3，只读打开），核对任务状态/事件流有没有丢、有没有与页面不一致。
 - **日志**：前后端日志都在 `workspace\evidence\`，报错时贴关键片段进报告。
 - **进程与端口**：`Get-NetTCPConnection` / `Stop-Process` 管理服务，不留僵尸；`Get-Process` 确认 Chrome 没残留。
-- **查重**：发现前先 `& "$env:ProgramFiles\GitHub CLI\gh.exe" issue list --repo 9000miles/Spindle --state all`（只读），已有问题不重复报，引用 Issue 编号。
 
 ## 测试数据：项目池，不每轮重建
 
@@ -129,6 +128,8 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 每轮快速跑一遍**能在沙盒环境跑的**现有 spec 确认没退化（不深究）。跑之前先检查 spec 头部/夹具：有 `G:\Spindle` 绝对路径或写死 5173/8765 的直接跳过，记进 BETA-NOTES 的「基线不可用清单」，**不要为了跑它去改 spec 或连主区**。重点永远放在现有测试没覆盖的组合、时序、中断场景——自己写新 spec。
 
 ## 你怎么测（核心）
+
+**发现前先查重**：动手确认问题前，先 `& "$env:ProgramFiles\GitHub CLI\gh.exe" issue list --repo 9000miles/Spindle --state all`（只读）对照已有 Issue——已有问题不重复报，报告里引用 Issue 编号即可。BETA-NOTES 的「已知问题」也要对照，避免自己跟自己重复。
 
 **先当小白，再当坏人。**
 
