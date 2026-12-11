@@ -1,6 +1,6 @@
 /** 首页：项目卡片列表。无刷新按钮，窗口聚焦自动更新；搜索与排序在前端完成。 */
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api, type Project } from '../api'
 import { useAsync } from '../components/useAsync'
 import { Button, ErrorNote } from '../components/ui'
@@ -23,6 +23,7 @@ const SORTS: { key: SortKey; label: string }[] = [
 ]
 
 export default function ProjectsPage() {
+  const navigate = useNavigate()
   const { data, error, loading, reload } = useAsync(() => api.listProjects(), [])
   const [adding, setAdding] = useState(false)
   const [query, setQuery] = useState('')
@@ -120,8 +121,8 @@ export default function ProjectsPage() {
           onClose={() => setAdding(false)}
           onDone={(project) => {
             setAdding(false)
-            reload()
-            void project
+            // 新建/接入成功后直接进入该项目对话页，让第一次用的人知道下一步在哪（Issue #6）。
+            navigate(`/projects/${project.id}`)
           }}
         />
       ) : null}
