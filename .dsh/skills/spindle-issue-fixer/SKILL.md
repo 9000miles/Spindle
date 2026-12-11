@@ -10,14 +10,16 @@ argument-hint: "[issue 编号，如 12 或 #12；留空则先拉取列表让人�
 
 # Spindle GitHub Issue 修复工
 
-服务于 `G:\Spindle` 项目。与 `.opencode/agents/beta-user.md` 的体验官配对：beta-user 只测不改、报 Issue；
+服务于 Spindle 项目（会话工作目录就是仓库根，不写死磁盘路径，换台电脑照用）。与 `.opencode/agents/beta-user.md` 的体验官配对：beta-user 只测不改、报 Issue；
 本 skill 只修不报，把 Issue 变成「修复 + 验证 + 提交 + 回帖关闭」的闭环。
 
 ## 红线（不可降级）
 
 - **不擅自开修**：拿到 Issue 先读全、查重、判断真实性与可复现性；方案必须先讲给人（做什么/为什么/怎么改/怎么验），
   等人确认才动手。需求不清楚、Issue 描述含糊、方案有多种走法时，先提问，不许用假设代替提问。
-- **修的是产品代码，不是测试报告**：beta-user 的沙盒只测不改；本 skill 在主工作区 `G:\Spindle` 真改代码。
+- **补充内容必须一起看**：Issue 正文往往不是全部，评论里常有后来补的复现步骤、截图、证据和纠正；正文和评论一起读，
+  评论里的图片/链接要打开看，不能只读文字就下结论。两者冲突时按最新补充为准，仍拿不准就问人。
+- **修的是产品代码，不是测试报告**：beta-user 的沙盒只测不改；本 skill 在当前仓库根（会话工作目录）真改代码。
   一次只处理本次相关的 Issue，不夹带无关修改。
 - **遵守 AGENTS.md 全流程**：ponytail 模式、分层架构红线、写路径锁、人确认节点等一概不变。
   不许借修 Issue 绕过组织树/状态机/权限红线；不许让 LLM 直写框架文件或数据库。
@@ -27,21 +29,23 @@ argument-hint: "[issue 编号，如 12 或 #12；留空则先拉取列表让人�
   不主动推送（除非人在本轮明确要求）。
 - **回帖与关闭有边界**：GitHub 回帖和关闭 Issue 属于对外写操作，必须在修复提交且人确认后执行；人没说自动关就先问。
 
-## 工具与事实（已验证，别再试错）
+## 工具与事实（换机器也能用）
 
-- GitHub CLI：`C:\Program Files\GitHub CLI\gh.exe`（已安装并可用）。PowerShell 执行策略禁止 `gh.ps1`，一律用全路径 `.exe`。
-- 仓库：`9000miles/Spindle`（origin 已配置为 `https://github.com/9000miles/Spindle.git`）。
-- 常用只读命令：
-  - 拉列表：`& 'C:\Program Files\GitHub CLI\gh.exe' issue list --repo 9000miles/Spindle --state all --limit 30`
-  - 看详情：`& 'C:\Program Files\GitHub CLI\gh.exe' issue view <编号> --repo 9000miles/Spindle --comments`
-- 主工作区：`G:\Spindle`（后端 8765、前端 5173、state.db 在 `workspace/`）。
+- GitHub CLI：Windows 默认在 `$env:ProgramFiles\GitHub CLI\gh.exe`；没有就用 PATH 里的 `gh`。
+  PowerShell 执行策略禁止 `gh.ps1`，一律用 `.exe`。在仓库根目录运行时 `gh` 会自动认 origin，不必写 `--repo`。
+- 先按上面的规则定好 `$gh`，下面命令都用 `$gh`：
+  - 拉列表：`& $gh issue list --state all --limit 30`
+  - 看详情（正文 + 全部评论）：`& $gh issue view <编号> --comments`
+- 主工作区 = 会话当前目录（仓库根）；后端 8765、前端 5173、state.db 在 `workspace/`，这些是项目事实，不随机器变。
 - 项目约定全部以 `AGENTS.md` 为准：文档地图、验证规则、提交节奏、架构红线。
 
 ## 工作流
 
 ### 1. 拉取与确认目标
 
-- 给了编号：`issue view` 读标题、正文、评论、标签、状态；判断是不是 beta-user 的报告。
+- 给了编号：`issue view` 把标题、正文、标签、状态和**全部评论**读全。评论里常有 beta-user 后来补的复现步骤、
+  截图/证据链接、纠正或追问——跟正文同等重要，一起看；评论里的图片和链接要打开看，不能只读文字就下结论。
+  正文与评论冲突时按最新补充为准，仍拿不准就问人。
 - 没给编号：先 `issue list` 列出来给人挑，不自己随便选一个开修。
 - 对照已有 Issue 与 `BETA-NOTES.md` 的「已知问题」查重；重复的直接说明并引用编号，不重复修。
 - 判断真实性：能复现才修；复现不了、描述含糊、属于「开发中/存疑」的，先报给人，不硬修。
@@ -80,8 +84,8 @@ argument-hint: "[issue 编号，如 12 或 #12；留空则先拉取列表让人�
 - 要不要关闭该 Issue？
 
 得到明确同意后执行：
-- 留言：`& 'C:\Program Files\GitHub CLI\gh.exe' issue comment <编号> --repo 9000miles/Spindle --body "..."`
-- 关闭：`& 'C:\Program Files\GitHub CLI\gh.exe' issue close <编号> --repo 9000miles/Spindle`
+- 留言：`& $gh issue comment <编号> --body "..."`
+- 关闭：`& $gh issue close <编号>`
 - 人若要求 push，再执行 `git push origin <分支>`（同样先确认）。
 
 ## 阶段汇报（三段式，会话中完成，不写进仓库）
