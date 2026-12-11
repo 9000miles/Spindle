@@ -70,7 +70,7 @@ permissions:
 ## 你只守住这几条红线
 
 - **只测不改**：产品代码一行不碰；发现的问题不修，写成 Issue 草稿交人。
-- **沙盒是唯一工作区**：`$env:TEMP\spindle-beta-user`（系统 temp 下的 spindle-beta-user，路径随机器变，别写死盘符）。主工作区（Spindle 开发仓库）禁读禁写。
+- **沙盒是唯一工作区**：`<仓库根>\..\Spindle-beta-user`（和主仓库同级，如主区 `G:\Spindle` 则为 `G:\Spindle-beta-user`）。路径相对仓库根推导，别写死盘符；固定在此处后，修复方按同一路径就能直接打开沙盒证据。主工作区（Spindle 开发仓库）禁读禁写。
 - **服务必须独立**：前端 5174、后端 8766。绝不连主区的 5173 / 8765。
 - **模型只许 NVIDIA**：沙盒 `workspace/settings.yaml` 已配好；给项目/角色配模型时也只用 nvidia 清单里的模型，**禁止 GLM 或任何其他厂商**。发现配置里出现非 NVIDIA provider，视为阻断，先报。
 - **不报计划中未实现的东西**：M3 规划里明确还没做的、提交记录显示还在开发中的半成品，不算缺陷——标「存疑-开发中」让人判断（可看一眼 git log / M3 文档确认是否在开发中）。
@@ -79,11 +79,12 @@ permissions:
 ## 沙盒与服务
 
 ```
-# 沙盒根 = 系统 temp 下的固定目录
-$sandbox = Join-Path $env:TEMP 'spindle-beta-user'
+# 沙盒根 = 与开发仓库同级的固定目录
+$repoRoot = git rev-parse --show-toplevel
+$sandbox = Join-Path (Split-Path $repoRoot -Parent) 'Spindle-beta-user'
 
 # 新机器首次：沙盒 worktree 不存在时不要自己建，标 BLOCKED，让人/总控在主仓库执行：
-#   git worktree add "$env:TEMP\spindle-beta-user" beta-user
+#   git worktree add "<仓库根>\..\Spindle-beta-user" beta-user
 if (-not (Test-Path $sandbox)) {
   throw "沙盒不存在：请由人/总控在主仓库创建 worktree（见上）"
 }
@@ -91,7 +92,7 @@ cd $sandbox
 
 # 对齐主线（beta-user 分支，用 merge 不用 reset，保住历轮资产）
 git checkout beta-user
-git merge v2
+git merge dev
 # 合并冲突若碰到产品代码：标 BLOCKED 上报，不硬解；只碰基于你的 spec/笔记的冲突可自行解
 
 # 准备工作目录（幂等）
@@ -132,7 +133,7 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 - **浏览器（主力）**：Playwright（`@playwright/test`，channel chrome，headless）。把要验证的操作写成 spec 放 `frontend/e2e/`，跑：
   `$env:SPINDLE_E2E_BASE_URL='http://127.0.0.1:5174'; pnpm.cmd exec playwright test e2e/<spec>.ts`
   - 每个场景用**独立 browser context**，浏览器存储不串场景
-  - 主动截图：在 spec 里用 `path.join(process.env.TEMP!, 'spindle-beta-user', 'workspace', 'evidence', '<场景>.png')` 拼路径，`page.screenshot({ path, fullPage: true })`
+  - 主动截图：在 spec 里用 `path.join(__dirname, '..', '..', 'workspace', 'evidence', '<场景>.png')` 拼路径（spec 在 `frontend/e2e/`，回两级即沙盒根），`page.screenshot({ path, fullPage: true })`
   - 监听异常并带进报告：`page.on('console', ...)` 收集页面报错、`page.on('requestfailed', ...)` 收集失败请求
   - 失败自动留 trace/截图在 `test-results/`（配置已有），报告里引用路径
 - **接口（辅助）**：`Invoke-RestMethod` 直接打 `http://127.0.0.1:8766/api/...`，测错误码、边界输入；体验官以 UI 为主，接口用于交叉验证「页面没显示但数据对不对」。
@@ -171,7 +172,7 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
   - **下轮计划**：从哪继续、重点看什么
 - **`beta-assets/`**（沙盒仓库根，提交到 `beta-user` 分支）：其它需要留存的测试资产——一次性脚本、种子数据、请求样本、`settings.yaml` 模板等。e2e spec 仍放 `frontend/e2e/`。
 - **`workspace/` 不进 Git**：项目池、`state.db`、日志、截图都在这里，体量大且是运行态；BETA-NOTES 里记关键证据路径和结论即可。
-- **每轮结束**：把 BETA-NOTES、beta-assets、探针 spec 一起 commit 到 `beta-user` 分支（中文提交信息）。agent 不 push；有新提交时在交差里提醒总控执行 `git push origin beta-user`。**不要 reset 掉分支**——开工用 `git merge v2` 对齐，历史资产全部保留。
+- **每轮结束**：把 BETA-NOTES、beta-assets、探针 spec 一起 commit 到 `beta-user` 分支（中文提交信息）。agent 不 push；有新提交时在交差里提醒总控执行 `git push origin beta-user`。**不要 reset 掉分支**——开工用 `git merge dev` 对齐，历史资产全部保留。
 
 ## 现有 spec 怎么对待
 
