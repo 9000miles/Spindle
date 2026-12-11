@@ -106,3 +106,38 @@
 - 直接 `pnpm.cmd exec playwright ...` 会触发 pnpm 因 node_modules 大小写路径差异要求重装（非 TTY 直接失败）；本轮用 `node node_modules/@playwright/test/cli.js test ...` 绕过。
 - Vite 默认只绑 `::1`，Playwright 的 `127.0.0.1` 连不上；沙盒启动加了 `--host 127.0.0.1`（见 `workspace/run-frontend.ps1`）。
 - 后端读 `workspace/settings.yaml` 的默认模型只认 `default:` 段；改配置后无需重启（每次请求重新读）。
+
+
+---
+
+## 第 2 轮：提案确认闭环（2026-12-11，追加）
+
+范围：只测提案列表 → 提案详情 → 批准并应用（坏/好两份）→ 应用后对话页/组织页。未测“编辑提案”流程（失败后提案变为终态，没机会补测）。
+
+### 实测结果
+
+| 路径 | 结果 | 备注 |
+| --- | --- | --- |
+| 提案列表 /projects/mxif1wqt/proposals | 通过 | 两份 pending 都显示，原因/文件数/时间可见 |
+| 坏提案 prop_2f8b5e7b1a4996cf（缺 role.yaml） | 通过（失败路径符合预期） | 点“批准并应用”后状态变“应用失败”，错误可见：缺少 role.yaml（每个缺失角色重复一次，共 4 次）；框架仍 missing，无半落盘 |
+| 好提案 prop_ba169023a47d42f6（带 4 个 role.yaml） | 失败（新问题） | 也变“应用失败”：boundaries.write 必须是列表，但提案里写成了字符串（如 .spindle/roles/root-manager/MEMORY.md）；4 个角色都一样。框架仍 missing |
+| 应用后对话页 | 阻塞 | 框架没落成，仍显示“未初始化”，@ 按钮不可见 |
+| 组织页 /projects/mxif1wqt/org | 不友好 | 框架 missing 时直接落到项目列表页，没有说明为什么进不去组织页 |
+
+### 发现清单（待你挑是否建 Issue）
+
+- B7 P2：总指挥产出的框架提案 role.yaml 字段形状不合法（boundaries.write 为字符串，schema 要求列表），确认后失败。证据：prop_ba169023a47d42f6 应用失败，错误“角色 root-manager/executor/checker/documenter 的 boundaries.write 必须是列表”；提案内容见 workspace/evidence/round1-api-snapshot.json。根因与 #7 同类：ProposalService.create 入库前不做完整框架 schema 校验；同时也说明给模型的组织/角色格式约束不够硬。建议：可作为 #7 补充用例，或单独建 Issue。
+- B8 P3：提案应用失败后点“去组织页”落到项目列表，没有解释。证据：workspace/evidence/beta2-05c-good.png、beta2-08b-org.png。
+- B9 P3：应用失败错误重复拼接（同一条错按角色重复 4 次连成一长串）。证据：workspace/evidence/beta2-03c-bad.png、beta2-05c-good.png。
+
+### 本轮确认的正向点
+
+- #7 描述的失败路径真实存在但没半落盘：坏提案确认后被标记失败，项目框架仍是 missing，没有把残缺 .spindle/ 写进去。
+- 失败原因有展示（虽然重复且不够友好），不是静默失败。
+
+### 阻塞/影响下一轮
+
+- mxif1wqt 两份 pending 提案都已失败且不可再确认，项目卡在“未初始化”。第 3 轮（框架就绪后的对话工作台）无法在这个项目继续。
+- 需要你决策下一步：A) 先修 #7/B7 让模型能产出可通过校验的提案，再新建项目走通确认；B) 我在沙盒里手工补一份合法提案（仅沙盒数据，不改产品代码）推进后续体验；C) 先跳过第 3 轮，继续测第 7 轮设置/项目管理等不依赖框架确认的页面。
+
+（注：本文件前面第 1 轮部分存在编码乱码，后续需整理；第 2 轮记录以本段为准。）
