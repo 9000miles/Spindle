@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Project } from '../api'
 import { useAsync } from '../components/useAsync'
-import { Button, ErrorNote, StatusDot } from '../components/ui'
+import { Button, ErrorNote } from '../components/ui'
 import { Shell } from '../components/shell'
 import AddProjectDialog from '../components/AddProjectDialog'
 import './projects.css'
@@ -148,7 +148,6 @@ function ProjectCard({ project }: { project: Project }) {
         <p className="card-path mono">{project.path}</p>
         <div className="card-foot">
           <span>
-            <StatusDot status={project.framework} />
             {blocked ? '目录不可用' : FRAMEWORK_HINT[project.framework]} · {project.role_count} 角色 ·{' '}
             {project.task_count} 任务
           </span>
