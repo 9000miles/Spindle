@@ -1,5 +1,6 @@
-# beta-user 沙盒全局模型配置：只许 NVIDIA NIM，禁止 GLM/其他厂商。
-# key 用环境变量引用，不落明文、不进仓库。
+# beta-user 沙盒全局模型配置。只许 NVIDIA NIM，禁 GLM/其他厂商（2026-12-11 用户拍板）。
+# key 用环境变量引用，不落明文、不进任何仓库。
+# 注意：默认模型必须写在 default.provider / default.model 下（后端 _default_spec 只读这一段）。
 providers:
   nvidia:
     base_url: https://integrate.api.nvidia.com/v1
@@ -8,5 +9,6 @@ providers:
       - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
       - nvidia/nemotron-3.5-lightning-30b-a3b
       - nvidia/nemotron-3.5-bolt-e4b
-provider: nvidia
-model: nvidia/nemotron-3.5-lightning-30b-a3b
+default:
+  provider: nvidia
+  model: nvidia/nemotron-3.5-lightning-30b-a3b
