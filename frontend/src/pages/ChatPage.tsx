@@ -345,27 +345,35 @@ export default function ChatPage() {
               rows={3}
               aria-label="发消息"
             />
-            {mentionOpen && roles.length ? (
+            {mentionOpen ? (
               <div className="mention-pop" role="listbox" aria-label="选择群聊角色">
-                <div className="mention-title">@ 选角色（多选，回车建群）{mentionQuery ? ` · 筛选「${mentionQuery}」` : ''}</div>
-                {filteredRoles.map((role) => (
-                  <button
-                    key={role.id}
-                    role="option"
-                    aria-selected={picked.includes(role.id)}
-                    className={picked.includes(role.id) ? 'opt picked' : 'opt'}
-                    onClick={() => togglePick(role.id)}
-                  >
-                    <span>{role.title}</span>
-                    <span className="mono">{role.id}</span>
-                  </button>
-                ))}
-                <div className="mention-foot">
-                  <Button variant="primary" disabled={!picked.length} onClick={() => void sendWithGroup()}>
-                    建群并发送（{picked.length}）
-                  </Button>
-                  <Button variant="ghost" onClick={() => setMentionOpen(false)}>取消</Button>
-                </div>
+                {roles.length ? (
+                  <>
+                    <div className="mention-title">@ 选角色（多选，回车建群）{mentionQuery ? ` · 筛选「${mentionQuery}」` : ''}</div>
+                    {filteredRoles.map((role) => (
+                      <button
+                        key={role.id}
+                        role="option"
+                        aria-selected={picked.includes(role.id)}
+                        className={picked.includes(role.id) ? 'opt picked' : 'opt'}
+                        onClick={() => togglePick(role.id)}
+                      >
+                        <span>{role.title}</span>
+                        <span className="mono">{role.id}</span>
+                      </button>
+                    ))}
+                    <div className="mention-foot">
+                      <Button variant="primary" disabled={!picked.length} onClick={() => void sendWithGroup()}>
+                        建群并发送（{picked.length}）
+                      </Button>
+                      <Button variant="ghost" onClick={() => setMentionOpen(false)}>取消</Button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="mention-empty">
+                    这个项目还没有角色。先和总指挥聊聊，让它设计好组织框架，之后就能 @ 角色开群聊了。
+                  </div>
+                )}
               </div>
             ) : null}
             <div className="composer-foot">

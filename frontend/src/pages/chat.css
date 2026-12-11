@@ -111,6 +111,7 @@
   padding: 6px;
 }
 .mention-title { font-size: 11px; color: var(--dim); padding: 4px 6px 7px; }
+.mention-empty { font-size: 12px; color: var(--dim); line-height: 1.7; padding: 8px 6px 10px; }
 .mention-pop .opt {
   display: flex;
   justify-content: space-between;
