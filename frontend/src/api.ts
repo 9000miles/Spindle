@@ -313,6 +313,9 @@ export interface ChatEvent {
   created_at: string
 }
 
+/** 后端连不上时给人看的统一提示（浏览器 TypeError 与代理 500 共用）。 */
+const OFFLINE_HINT = '连不上服务，请确认后端已启动，或稍后重试'
+
 /** 后端返回的错误体：detail 一定是给人看的中文。 */
 export class ApiError extends Error {
   constructor(
@@ -336,7 +339,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (cause) {
     // fetch 只在网络层失败（连不上/被中断）时抛 TypeError；HTTP 错误走下面 ok 分支。
     if (cause instanceof TypeError) {
-      throw new ApiError('连不上服务，请确认后端已启动，或稍后重试', 0)
+      throw new ApiError(OFFLINE_HINT, 0)
     }
     throw cause
   }
@@ -346,7 +349,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       body = JSON.parse(text)
     } catch {
-      // 后端 500 可能吐 HTML，裸抛 SyntaxError 会让上层看不出是请求失败。
+      // 后端没启动时代理可能吐 HTML/text 而非 JSON；5xx 一律当「连不上」，别暴露原始响应。
+      if (response.status >= 500) {
+        throw new ApiError(OFFLINE_HINT, response.status)
+      }
+      // 4xx 的非 JSON 响应保留原文，裸抛 SyntaxError 会让上层看不出是请求失败。
       throw new ApiError(
         `请求失败（${response.status}），响应不是 JSON：${text.slice(0, 120)}`,
         response.status,
@@ -354,8 +361,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!response.ok) {
+    // 后端没启动时代理返回 5xx（text/plain 或空 body），没有真实 detail：这属于「连不上」，不是业务错误。
+    const detail = typeof body?.detail === 'string' && body.detail.trim() ? body.detail : null
+    if (!detail && response.status >= 500) {
+      throw new ApiError(OFFLINE_HINT, response.status)
+    }
     throw new ApiError(
-      body?.detail ?? `请求失败（${response.status}）`,
+      detail ?? `请求失败（${response.status}）`,
       response.status,
       body?.code,
       body?.errors,
