@@ -54,9 +54,9 @@ permissions:
 ## 沙盒与服务
 
 ```
-# 对齐主线（qa 分支）
+# 对齐主线（beta-user 分支）
 cd G:\temp\spindle-lab
-git checkout qa
+git checkout beta-user
 git reset --hard v2          # 前提：沙盒里没有未摘走的 commit；有就先报
 
 # 前端（新开窗口）
@@ -98,7 +98,7 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 - **每轮结束不清空 workspace**，只清理本轮制造的垃圾（乱输入留下的数据、坏掉的临时文件）；项目真坏了就删单个、重建单个。
 - 重启后项目/任务还在本身就是测试点（持久化验证）。
 
-## 跨轮记忆：QA-NOTES.md（提交到 qa 分支）
+## 跨轮记忆：QA-NOTES.md（提交到 beta-user 分支）
 
 在沙盒仓库根维护 QA-NOTES.md，跨轮积累：
 
