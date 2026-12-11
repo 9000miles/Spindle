@@ -162,6 +162,20 @@ def test_unlisted_role_directory_invalid(tmp_path: Path) -> None:
     assert any("未在 organization.yaml" in e for e in check_framework(tmp_path)[1])
 
 
+def test_multiple_missing_role_files_report_distinct_and_unique(tmp_path: Path) -> None:
+    """多个角色缺 role.yaml 时，错误要各带角色身份且保序去重，不刷屏重复文案。"""
+    _write_framework(tmp_path)
+    for role_id in ("commander", "writer"):
+        (tmp_path / ".spindle" / "roles" / role_id / "role.yaml").unlink()
+    status, errors = check_framework(tmp_path)
+    assert status == FRAMEWORK_INVALID
+    assert "缺少 roles/commander/role.yaml" in errors
+    assert "缺少 roles/writer/role.yaml" in errors
+    # 同类问题只按角色区分，不该出现两条一模一样的「缺少 role.yaml」。
+    assert len(errors) == len(set(errors))
+    assert sum("缺少" in e and "role.yaml" in e for e in errors) == 2
+
+
 def test_reports_to_inside_role_file_invalid(tmp_path: Path) -> None:
     _write_framework(tmp_path)
     path = tmp_path / ".spindle" / "roles" / "writer" / "role.yaml"

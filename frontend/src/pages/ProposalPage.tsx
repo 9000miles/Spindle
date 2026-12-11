@@ -113,6 +113,10 @@ export default function ProposalPage() {
 
   const isLesson = data?.type === 'lesson_disposal'
   const pending = data?.status === 'pending'
+  // 后端把校验错误用「；」拼成一条；拆开并保序去重，逐条展示才看得清哪个角色出错。
+  const detailErrors = data?.error
+    ? [...new Set(data.error.split('；').map((item) => item.trim()).filter(Boolean))]
+    : []
   // 应用失败时框架没落盘，组织页仍是空的，不能把人往那里带。
   const failed = data?.status === 'failed'
   const busy = action !== null
@@ -204,7 +208,11 @@ export default function ProposalPage() {
       </header>
 
       <ErrorNote error={error ?? actionError} />
-      {data?.error ? <ErrorNote error={new Error(data.error)} /> : null}
+      {detailErrors.length ? (
+        <ErrorNote
+          error={Object.assign(new Error('应用失败，具体问题如下：'), { errors: detailErrors })}
+        />
+      ) : null}
       {failed ? (
         <p className="note">应用失败，框架仍未生效。请返回提案列表重新生成并确认。</p>
       ) : null}
