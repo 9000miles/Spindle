@@ -1,0 +1,12 @@
+# beta-user 沙盒全局模型配置：只许 NVIDIA NIM，禁止 GLM/其他厂商。
+# key 用环境变量引用，不落明文、不进仓库。
+providers:
+  nvidia:
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key: ${SPINDLE_NVIDIA_API_KEY}
+    models:
+      - nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+      - nvidia/nemotron-3.5-lightning-30b-a3b
+      - nvidia/nemotron-3.5-bolt-e4b
+provider: nvidia
+model: nvidia/nemotron-3.5-lightning-30b-a3b
