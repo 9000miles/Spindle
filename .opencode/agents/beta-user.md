@@ -108,7 +108,7 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 - **存疑池**：开发中的半成品、需等时机复测的项
 - **下轮计划**：从哪继续、重点看什么
 
-每轮开始先读它，结束更新它，随探针 spec 一起提交到 `qa` 分支。
+每轮开始先读它，结束更新它，随探针 spec 一起提交到 `beta-user` 分支。
 
 ## 你怎么测（核心）
 
