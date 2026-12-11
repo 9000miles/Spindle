@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { api, type ModelTestResult } from '../api'
 import { useAsync } from '../components/useAsync'
+import { useDebug } from '../components/useDebug'
 import { Button, ErrorNote, Panel, StatusDot } from '../components/ui'
 import { Shell } from '../components/shell'
 import './settings.css'
@@ -13,6 +14,7 @@ export default function SettingsPage() {
   const [testError, setTestError] = useState<unknown>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<unknown>(null)
+  const { debug, setDebug } = useDebug()
 
   // 供应商与模型都来自配置，前端不内置模型清单；切换只改全局 default。
   const availableModels: Array<{ provider: string; model: string }> = data
@@ -140,6 +142,20 @@ export default function SettingsPage() {
             </p>
             <p className="hint disabled-hint">
               更改工作区根目录：启动时由 <code className="mono">SPINDLE_HOME</code> 决定，M1 再做运行时切换。
+            </p>
+          </Panel>
+
+          <Panel title="界面">
+            <label className="debug-toggle">
+              <input
+                type="checkbox"
+                checked={debug}
+                onChange={(event) => setDebug(event.target.checked)}
+              />
+              调试模式
+            </label>
+            <p className="hint disabled-hint">
+              打开后显示仅调试可见的内容（如上下文压缩卡片）；只影响显示，不改动后台行为。
             </p>
           </Panel>
         </>

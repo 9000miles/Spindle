@@ -8,6 +8,7 @@ import {
   type SessionPrefsPatch,
   type TraceStep,
 } from '../api'
+import { useDebug } from './useDebug'
 
 export interface ToolStep {
   name: string
@@ -62,6 +63,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
   const [sessionId, setSessionId] = useState<string | null>(null)
   // 每跑完一轮 +1：用量条据此重拉快照（用量只有本轮结束才会变）。
   const [usageRevision, setUsageRevision] = useState(0)
+  const { debug } = useDebug()
 
   const cursor = useRef(0)
   const membersRef = useRef(members)
@@ -204,6 +206,21 @@ export function useChatSession(projectId: string, sessionType: string, members: 
           payload: (payload.payload as ChatMessage['payload']) ?? null,
           created_at: String(payload.created_at ?? event.created_at),
         })
+      } else if (event.type === 'context.folded') {
+        // 调试卡片是实时提示，只在调试模式打开时进消息流；刷新后随历史重载自然消失
+        if (debug) {
+          append({
+            id: `fold-${event.id}`,
+            kind: 'system',
+            content: String(payload.summary ?? ''),
+            run_id: event.run_id,
+            payload: {
+              kind: 'context_fold',
+              tokens_saved: payload.tokens_saved as number,
+            } as unknown as ChatMessage['payload'],
+            created_at: event.created_at,
+          })
+        }
       } else if (event.type === 'chat.finished') {
         // 群聊正文已由 chat.turn 逐条推送，finished 只关灯，不追加空消息。
         if (payload.message_id || payload.text) {
@@ -239,7 +256,7 @@ export function useChatSession(projectId: string, sessionType: string, members: 
     }
 
     return () => source.close()
-  }, [projectId, ready, append, sessionType, sessionId])
+  }, [projectId, ready, append, sessionType, sessionId, debug])
 
   const send = useCallback(async (overrideText?: string) => {
     // 建群补发时正文已存进 pending，不走 draft；其余情况照常用输入框内容

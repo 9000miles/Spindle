@@ -136,8 +136,18 @@ def test_compactor_writes_fold_events(tmp_path) -> None:
     from app.storage.events import EventStore
 
     events = EventStore(tmp_path / "state.db")
+    published: list[tuple[str, dict]] = []
+
+    def publish(type_, run_id, payload, session_id=None):
+        published.append((type_, payload))
+        events.append(
+            project_id="p1", type=type_, run_id=run_id,
+            session_id=session_id, payload=payload,
+        )
+
     compactor = ContextCompactor(
         events=events,
+        publish=publish,
         project_id="p1",
         summarize=lambda old, before: "简短小抄",
         budget=FoldBudget(window_tokens=1000),
@@ -164,6 +174,10 @@ def test_compactor_writes_fold_events(tmp_path) -> None:
     assert payload["tokens_saved"] > 0
     assert folded_events[0]["session_id"] == "s1"
     assert folded_events[0]["run_id"] == "r1"
+    # 只有 folded 走广播，fold_started 不广播；publish 恰好一次
+    assert len(published) == 1
+    assert published[0][0] == "context.folded"
+    assert published[0][1] == payload
 
 
 def test_compactor_skips_when_under_threshold(tmp_path) -> None:
@@ -180,6 +194,7 @@ def test_compactor_skips_when_under_threshold(tmp_path) -> None:
 
     compactor = ContextCompactor(
         events=events,
+        publish=lambda type_, run_id, payload, session_id=None: None,
         project_id="p1",
         summarize=fake_summarize,
         budget=FoldBudget(window_tokens=1000),

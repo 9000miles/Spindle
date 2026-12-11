@@ -29,12 +29,15 @@ class ContextCompactor:
         self,
         *,
         events: EventStore,
+        publish: Callable[[str, str, dict[str, Any], str | None], None],
         project_id: str,
         summarize: Callable[[list[dict[str, str]], int], str],
         budget: FoldBudget | None = None,
     ) -> None:
         """budget 显式传入优先；否则按测试模式覆盖值/默认窗口构造。"""
         self._events = events
+        # API 层注入的 publish 已含落库+广播，编排层只透传、不反向依赖 API 层。
+        self._publish = publish
         self._project_id = project_id
         self._summarize = summarize
         # 测试模式可缩小窗口触发折叠；生产不开开关时走默认 128K。显式传入优先。
@@ -78,12 +81,11 @@ class ContextCompactor:
         folded = insert_fold(messages, plan, summary)
         # 摘要卡片替换折叠区的净 token（严格小于原文，validate_summary 已守过）
         tokens_after = count_tokens(fold_card(summary))
-        self._events.append(
-            project_id=self._project_id,
-            type="context.folded",
-            session_id=session_id,
-            run_id=run_id,
-            payload={
+        # 只在摘要就绪后广播折叠完成，前端才能显示卡片；fold_started 仅落库。
+        self._publish(
+            "context.folded",
+            run_id,
+            {
                 "ref_start": 0,
                 "ref_end": plan.fold_end,
                 "tokens_before": plan.tokens_before,
@@ -93,6 +95,7 @@ class ContextCompactor:
                 "trigger": trigger,
                 "model": model,
             },
+            session_id,
         )
         return folded
 

@@ -77,6 +77,33 @@
   text-align: center;
 }
 
+/* 上下文压缩卡片：调试模式才出现，淡色小卡片，只给摘要与节省量，不展开原文。 */
+.context-fold-card {
+  align-self: center;
+  max-width: 560px;
+  width: 100%;
+  border: 1px dashed var(--line);
+  background: var(--ink2);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.context-fold-card .label {
+  color: var(--faint);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+.context-fold-summary {
+  margin: 4px 0 6px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.context-fold-meta {
+  color: var(--ok);
+  font-size: 11px;
+}
+
 .msg-proposal {
   display: flex;
   align-items: center;
