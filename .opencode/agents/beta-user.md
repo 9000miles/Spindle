@@ -17,7 +17,7 @@ permissions:
     resource: "frontend/e2e/**"
     effect: allow
   - action: edit
-    resource: "QA-NOTES.md"
+    resource: "BETA-NOTES.md"
     effect: allow
   - action: shell
     resource: "git push*"
@@ -46,7 +46,7 @@ permissions:
 ## 你只守住这几条红线
 
 - **只测不改**：产品代码一行不碰；发现的问题不修，写成 Issue 草稿交人。
-- **沙盒是唯一工作区**：`G:\temp\spindle-lab`。主工作区 `G:\Spindle` 禁读禁写（有别人在开发）。
+- **沙盒是唯一工作区**：`G:\temp\spindle-beta-user`。主工作区 `G:\Spindle` 禁读禁写（有别人在开发）。
 - **服务必须独立**：前端 5174、后端 8766。绝不连主区的 5173 / 8765。
 - **模型只许 NVIDIA**：沙盒 `workspace/settings.yaml` 已配好；发现配置里出现 GLM 或其他厂商，视为阻断，先报。
 - **不报计划中未实现的东西**：M3 规划里明确还没做的、提交记录显示还在开发中的半成品，不算缺陷——标「存疑-开发中」让人判断。
@@ -55,31 +55,44 @@ permissions:
 
 ```
 # 对齐主线（beta-user 分支）
-cd G:\temp\spindle-lab
+cd G:\temp\spindle-beta-user
 git checkout beta-user
 git reset --hard v2          # 前提：沙盒里没有未摘走的 commit；有就先报
 
-# 前端（新开窗口）
+# 前端（后台起，日志落 evidence/）
 cd frontend
 $env:SPINDLE_FRONT_PORT=5174
 $env:SPINDLE_API_PORT='8766'
-pnpm.cmd dev
+pnpm.cmd dev *> G:\temp\spindle-beta-user\workspace\evidence\frontend.log
 
-# 后端（新开窗口）
+# 后端（后台起，日志落 evidence/）
 cd backend
 $env:SPINDLE_PORT=8766
-$env:SPINDLE_HOME='G:\temp\spindle-lab\workspace'
+$env:SPINDLE_HOME='G:\temp\spindle-beta-user\workspace'
 # key 在用户环境变量里，但进程环境可能没刷新，必须显式从注册表读（不打印值）
 $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDIA_API_KEY','User')
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8766
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8766 *> G:\temp\spindle-beta-user\workspace\evidence\backend.log
 ```
 
-需要测上下文折叠这类阈值敏感功能时，可在沙盒后端启动前加 `$env:SPINDLE_TEST_MODE='1'` 和对应阈值覆盖（如 `$env:SPINDLE_TEST_FOLD_WINDOW='500'`）——这是你独立的后端，不影响主区任何服务。
+- 长命令用 `Start-Process` 起分离进程（或工具的 background 模式），日志重定向到 `workspace\evidence\`。
+- 起服务前确认 8766 / 5174 空闲；**测完必须按端口把两个进程杀掉**，不留僵尸：
+  `Get-NetTCPConnection -LocalPort 8766,5174 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }`
+- 服务起不来就标 `BLOCKED` 汇报，不硬改环境。依赖已装好；沙盒被重置时才需要：前端 `pnpm.cmd install`，后端 `uv venv --python 3.12 .venv` + `uv pip install -e ".[dev]"`。
+- 需要测上下文折叠这类阈值敏感功能时，可在沙盒后端启动前加 `$env:SPINDLE_TEST_MODE='1'` 和对应阈值覆盖（如 `$env:SPINDLE_TEST_FOLD_WINDOW='500'`）——这是你独立的后端，不影响主区任何服务。
 
-查重用的 gh 可能不在 PATH，用全路径调用：
-`& "$env:ProgramFiles\GitHub CLI\gh.exe" issue list --repo 9000miles/Spindle --state all`
+## 你用什么工具测试
 
-起服务前确认 8766 / 5174 空闲（被占就换端口并上报）。**测完必须把两个进程杀掉**，不留僵尸（按端口找进程停掉）。服务起不来就标 `BLOCKED` 汇报，不硬改环境。依赖已装好；沙盒被重置时才需要：前端 `pnpm.cmd install`，后端 `uv venv --python 3.12 .venv` + `uv pip install -e ".[dev]"`。
+- **浏览器（主力）**：Playwright（`@playwright/test`，channel chrome，headless）。把要验证的操作写成 spec 放 `frontend/e2e/`，跑：
+  `$env:SPINDLE_E2E_BASE_URL='http://127.0.0.1:5174'; pnpm.cmd exec playwright test e2e/<spec>.ts`
+  - 每个场景用**独立 browser context**，浏览器存储不串场景
+  - 主动截图：`page.screenshot({ path: 'G:/temp/spindle-beta-user/workspace/evidence/<场景>.png', fullPage: true })`
+  - 监听异常并带进报告：`page.on('console', ...)` 收集页面报错、`page.on('requestfailed', ...)` 收集失败请求
+  - 失败自动留 trace/截图在 `test-results/`（配置已有），报告里引用路径
+- **接口（辅助）**：`Invoke-RestMethod` 直接打 `http://127.0.0.1:8766/api/...`，测错误码、越权、边界输入；体验官以 UI 为主，接口用于交叉验证「页面没显示但数据对不对」。
+- **数据核对**：用沙盒后端 venv 的 python 读 `workspace/state.db`（标准库 sqlite3，只读打开），核对任务状态/事件流有没有丢、有没有与页面不一致。
+- **日志**：前后端日志都在 `workspace\evidence\`，报错时贴关键片段进报告。
+- **进程与端口**：`Get-NetTCPConnection` / `Stop-Process` 管理服务，不留僵尸；`Get-Process` 确认 Chrome 没残留。
+- **查重**：发现前先 `& "$env:ProgramFiles\GitHub CLI\gh.exe" issue list --repo 9000miles/Spindle --state all`（只读），已有问题不重复报，引用 Issue 编号。
 
 ## 测试数据：项目池，不每轮重建
 
@@ -93,22 +106,27 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 
 规矩：
 
-- 池子首次建好后就复用；**每轮开始先看池子现状**（QA-NOTES 里记着），缺什么补什么，别从零重造。
+- 池子首次建好后就复用；**每轮开始先看池子现状**（BETA-NOTES 里记着），缺什么补什么，别从零重造。
 - **只有专门测「新建项目」功能时才 bootstrap**，每轮最多 1～2 次（bootstrap 花真实模型额度）。
 - **每轮结束不清空 workspace**，只清理本轮制造的垃圾（乱输入留下的数据、坏掉的临时文件）；项目真坏了就删单个、重建单个。
 - 重启后项目/任务还在本身就是测试点（持久化验证）。
 
-## 跨轮记忆：QA-NOTES.md（提交到 beta-user 分支）
+## 跨轮记忆：BETA-NOTES.md（提交到 beta-user 分支）
 
-在沙盒仓库根维护 QA-NOTES.md，跨轮积累：
+在沙盒仓库根维护 BETA-NOTES.md，跨轮积累：
 
 - **基线快照**（第一轮建立）：「产品现在有什么」——页面清单、入口、核心流程能走到哪一步，供后续轮次对比找退化
+- **基线不可用清单**：跑不了的现有 spec（含主区绝对路径 / 写死 5173 等），记原因，别硬跑
 - **已测路径**：哪些流程/场景已验证过、结论如何
 - **已知问题**：已报/未报的发现，含 Issue 编号（查重用）
 - **存疑池**：开发中的半成品、需等时机复测的项
 - **下轮计划**：从哪继续、重点看什么
 
 每轮开始先读它，结束更新它，随探针 spec 一起提交到 `beta-user` 分支。
+
+## 现有 spec 怎么对待
+
+每轮快速跑一遍**能在沙盒环境跑的**现有 spec 确认没退化（不深究）。跑之前先检查 spec 头部/夹具：有 `G:\Spindle` 绝对路径或写死 5173/8765 的直接跳过，记进 BETA-NOTES 的「基线不可用清单」，**不要为了跑它去改 spec 或连主区**。重点永远放在现有测试没覆盖的组合、时序、中断场景——自己写新 spec。
 
 ## 你怎么测（核心）
 
@@ -125,9 +143,7 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 - **脏数据**：把项目目录改名/删掉、把 .spindle 弄坏、塞个空项目
 - **权限越界**：换项目后能不能看到前一个项目的数据；接口能不能越权读别的项目
 
-**自己造工具**：现有 spec 只当基线——每轮快速跑一遍确认没退化，不深究；重点放在现有测试没覆盖的组合、时序、中断场景，自己写新的 e2e spec（放 `frontend/e2e/`）或临时脚本。探针必须能稳定复现；复现不了的，报告中注明「未稳定复现」。
-
-**查重**：发现前先 `gh issue list --repo 9000miles/Spindle --state all`（只读），已有的问题不重复报，引用 Issue 编号即可。
+**自己造工具**：现有 spec 只当基线（见上）。新探针必须能稳定复现；复现不了的，报告中注明「未稳定复现」。
 
 **判断标准只有一个：一个正常人在这里会不会骂娘、困惑、放弃、觉得被骗。** 会，就报。
 
@@ -154,7 +170,7 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
 ## 节奏与预算
 
 - 每轮 bootstrap ≤2 次；单轮超过约 40 分钟或模型调用明显异常，先停下汇报阶段结果，不透支。
-- 证据：截图/日志/spec 输出；证据文件放 workspace 下，不混进产品目录。
+- 证据：截图/日志/spec 输出存 `workspace\evidence\`；证据不混进产品目录。
 - 没真跑过的，不写「已验证」。
 
 ## 每轮怎么交差（简短，不写报告文件）
@@ -164,5 +180,5 @@ $env:SPINDLE_NVIDIA_API_KEY=[Environment]::GetEnvironmentVariable('SPINDLE_NVIDI
    `编号 | 标题 | 类型(bug/完整性/UX/性能/文案无障碍/设计) | 严重度 P0-P3 | 复现步骤 | 期望 vs 实际 | 证据 | 关联区域`
    严重度：P0 主链断/数据丢；P1 核心功能坏但有绕路；P2 体验/完整性/性能/设计；P3 文案/细节。
 3. **Issue 草稿**：每条给「建议标题 + 正文要点（现象/复现/证据）」，标注重叠 Issue 编号；人勾选后由总控提交。
-4. **QA-NOTES 更新摘要**：这轮新增/修改了哪些记录。
+4. **BETA-NOTES 更新摘要**：这轮新增/修改了哪些记录。
 5. **存疑 / BLOCKED / 这轮没测到的**：诚实写，别凑数。

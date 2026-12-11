@@ -10,7 +10,8 @@ export default defineConfig({
   retries: 0,
   reporter: [['list']],
   use: {
-    baseURL: 'http://127.0.0.1:5173',
+    // 沙盒等隔离场景用 SPINDLE_E2E_BASE_URL 覆盖，默认保持主区 5173。
+    baseURL: process.env.SPINDLE_E2E_BASE_URL ?? 'http://127.0.0.1:5173',
     channel: 'chrome',
     headless: true,
     trace: 'retain-on-failure',
