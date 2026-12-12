@@ -132,6 +132,10 @@ class TaskPort:
         except FrameworkError as exc:
             raise TaskPortError(f"框架校验不过：{'；'.join(exc.errors[:3])}") from exc
 
+    def exists(self, task_id: str) -> bool:
+        """任务是否存在；供对话兜底校验回复里提到的任务 ID（Issue #16）。"""
+        return self._store.get(self._dispatcher.project_id, task_id) is not None
+
     def list(self, state: str | None = None) -> list[dict[str, Any]]:
         """任务列表；字段收敛到前端实际要显示的几列。"""
         items = self._store.list(self._dispatcher.project_id, state=state)

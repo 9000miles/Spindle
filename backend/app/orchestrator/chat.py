@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -220,6 +221,12 @@ class ChatService:
                 text = turn.final_text
             text = text or "（这一轮没有输出）"
             payload: dict[str, Any] = {}
+            # 产品兜底（Issue #16）：模型可能没调 create_task 就声称建好了任务并编一个 ID。
+            # 正文里出现的 task_xxx 若库里根本不存在，就把这段幻觉改写成人话，
+            # 免得用户拿着假 ID 去查详情、扑个空还不知道为什么。
+            text, fabricated = self._check_task_ids(text)
+            if fabricated:
+                payload["error"] = "fabricated_task_id"
             if proposal_id:
                 payload["proposal_id"] = proposal_id
             if proposal_ids:
@@ -245,6 +252,7 @@ class ChatService:
                     "proposal_ids": proposal_ids,
                     "trace": trace_payload,
                     "framework_status": check_framework(self._project_dir)[0],
+                    **({"error": payload["error"]} if "error" in payload else {}),
                 },
                 session_id,
             )
@@ -252,6 +260,26 @@ class ChatService:
             self._fail(session_id, run_id, exc)
         finally:
             self._on_done(run_id)
+
+    def _check_task_ids(self, text: str) -> tuple[str, bool]:
+        """核对正文提到的 task_xxx 是否真实存在；编造的就改写并标记失败。
+
+        原文仍保留在改写后的正文里，trace 也不动——排查时看得到模型到底说了啥。
+        bootstrap 阶段没有任务工具（self._tasks 为 None），跳过校验。
+        """
+        if self._tasks is None:
+            return text, False
+        # 真实 ID 是 task_ + 12 位十六进制；编造的往往位数不对（如 issue 里那条只有 10 位），
+        # 所以要放宽匹配，凡是 task_ 开头的像 ID 的串都查一遍，查不到就是编的。
+        ids = sorted(set(re.findall(r"task_[0-9a-zA-Z]{6,}", text)))
+        fabricated = [task_id for task_id in ids if not self._tasks.exists(task_id)]
+        if not fabricated:
+            return text, False
+        notice = (
+            "⚠️ 上面这条回复里提到的任务 ID 实际并不存在——总指挥并没有真正建出这些任务，"
+            "请不要按这些 ID 去找。请直接回复「请创建任务……」重试。"
+        )
+        return f"{text}\n\n{notice}", True
 
     def _run_group(
         self,

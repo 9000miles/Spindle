@@ -221,3 +221,68 @@ def test_trace_is_empty_without_thinking_or_tools() -> None:
     trace = _Trace()
     trace.record({"kind": "message.delta", "content": "直接回答"})
     assert trace.payload() == {}
+
+
+class _TasksStub:
+    """只需 exists 的假任务端口。"""
+
+    def __init__(self, real: set[str]) -> None:
+        self._real = real
+
+    def exists(self, task_id: str) -> bool:
+        return task_id in self._real
+
+
+def _service_with_tasks(tasks: object | None) -> ChatService:
+    return ChatService(
+        store=ChatStore(Path("unused.db")),  # _check_task_ids 不碰库
+        home=Path("unused"),
+        project_id="proj",
+        project_dir=Path("unused"),
+        proposals=None,  # type: ignore[arg-type]
+        publish=lambda *_a, **_k: None,
+        on_done=lambda _r: None,
+        tasks=tasks,
+    )
+
+
+def test_check_task_ids_flags_fabricated_id() -> None:
+    """模型编造的 task ID 库里查不到，要改写并标记（Issue #16）。"""
+    fake = "task_8f9e6c5d4a"
+    service = _service_with_tasks(_TasksStub(set()))
+    text, fabricated = service._check_task_ids(f"任务已建，ID：{fake}")
+    assert fabricated is True
+    assert "并不存在" in text
+    assert fake in text  # 原文保留，排查仍看得到模型说了啥
+
+
+def test_check_task_ids_keeps_real_id() -> None:
+    """真实存在的任务 ID 不能误伤。"""
+    real = "task_f7aef744f283"
+    service = _service_with_tasks(_TasksStub({real}))
+    text, fabricated = service._check_task_ids(f"任务已建，ID：{real}")
+    assert fabricated is False
+    assert text == f"任务已建，ID：{real}"
+
+
+def test_check_task_ids_flags_when_any_fabricated() -> None:
+    """真假混合时只要有一个编造就标记，但仍只警告一次。"""
+    real, fake = "task_f7aef744f283", "task_8f9e6c5d4a"
+    service = _service_with_tasks(_TasksStub({real}))
+    text, fabricated = service._check_task_ids(f"{real} 和 {fake}")
+    assert fabricated is True
+    assert text.count("并不存在") == 1
+
+
+def test_check_task_ids_skips_without_tasks() -> None:
+    """bootstrap 阶段没有任务工具，校验直接跳过。"""
+    text = "任务已建，ID：task_8f9e6c5d4a"
+    service = _service_with_tasks(None)
+    assert service._check_task_ids(text) == (text, False)
+
+
+def test_check_task_ids_ignores_non_task_text() -> None:
+    """没有 task_xxx 形状的正文原样放过。"""
+    service = _service_with_tasks(_TasksStub(set()))
+    text = "组织已经设计好了，请查看提案。"
+    assert service._check_task_ids(text) == (text, False)
