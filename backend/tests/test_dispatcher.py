@@ -221,6 +221,52 @@ def test_no_submit_is_retried_then_escalated(tmp_path: Path) -> None:
     assert "task.escalated" in types
 
 
+def test_recursion_limit_escalates_without_retry(tmp_path: Path) -> None:
+    """递归上限是确定性失败：不重试直接上报，任务详情写人话诊断。"""
+    calls: list[int] = []
+
+    def hits_recursion(**_k: Any) -> Any:
+        calls.append(1)
+        raise RuntimeError("Recursion limit of 25 reached while calling tool")
+
+    project_dir = _project(tmp_path)
+    escalated: list[str] = []
+    dispatcher = _dispatcher(
+        tmp_path,
+        project_dir,
+        role_runner=hits_recursion,
+        retry_delay=0.01,
+        on_escalated=lambda task, reason: escalated.append(task.id),
+    )
+    task = _assigned(tmp_path)
+    dispatcher.dispatch(task)
+
+    moved = _wait_state(tmp_path, task.id, (t.SUPERVISING,))
+    assert moved.state == t.SUPERVISING
+    assert moved.attempt == 1  # 没有重试，还是第一次尝试
+    assert len(calls) == 1  # 确定性失败不该再跑第二遍
+    assert "Recursion limit" in (moved.summary or "")
+    assert "下一步" in (moved.summary or "")  # 人话诊断给出下一步怎么处理
+    deadline = time.time() + 5
+    while time.time() < deadline and not escalated:
+        time.sleep(0.02)
+    assert escalated == [task.id]
+
+    types = [row["type"] for row in EventStore(tmp_path / "state.db").after("p1", 0)]
+    assert "task.retry_scheduled" not in types  # 不再空转重试
+    assert "task.escalated" in types
+
+
+def test_deterministic_failure_decision() -> None:
+    """领域层判定：递归上限无论尝试几次都不再重试；普通失败按额度走。"""
+    assert t.is_deterministic_failure("Recursion limit of 25 reached") is True
+    assert t.is_deterministic_failure("GRAPH_RECURSION_LIMIT exceeded") is True
+    assert t.is_deterministic_failure("锁等待超时") is False
+    assert t.should_retry(1, "Recursion limit of 25 reached") is False
+    assert t.should_retry(1, "偶发超时") is True
+    assert t.should_retry(t.RETRY_LIMIT + 1, "偶发超时") is False
+
+
 def test_retry_recovers_when_failure_is_transient(tmp_path: Path) -> None:
     """偶发失败重跑一次就成：不必惊动派单人。"""
     results = [_NotSubmitted(), _Submitted()]

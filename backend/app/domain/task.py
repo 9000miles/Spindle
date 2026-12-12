@@ -144,12 +144,21 @@ def normalize_kind(value: str | None) -> str:
     return kind
 
 
-def should_retry(attempt: int) -> bool:
+def should_retry(attempt: int, reason: str = "") -> bool:
     """失败后还能不能再试一次：attempt 是已尝试次数，重试到上限就不再自动跑。
 
     判定放领域层，调度层与编排层用同一把尺子，避免两处各算一遍算错。
+    确定性失败（如递归上限）重试同样撞墙，白烧钱还拖着人，直接不试。
     """
+    if is_deterministic_failure(reason):
+        return False
     return attempt <= RETRY_LIMIT
+
+
+def is_deterministic_failure(reason: str) -> bool:
+    """同一做法重试也不会变好的失败：递归上限是策略问题，重试只会原样再撞一次。"""
+    lowered = (reason or "").lower()
+    return "recursion limit" in lowered or "graph_recursion_limit" in lowered
 
 
 def normalize_title(title: str) -> str:
@@ -213,6 +222,7 @@ __all__ = [
     "TaskError",
     "can_transition",
     "check_transition",
+    "is_deterministic_failure",
     "new_task_id",
     "normalize_dispatch_mode",
     "normalize_criteria",

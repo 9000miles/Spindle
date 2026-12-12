@@ -29,7 +29,7 @@ from app.domain.chat import (
     normalize_session_type,
 )
 from app.domain.project_service import ProjectService
-from app.domain.task import RETRY_LIMIT, Task
+from app.domain.task import RETRY_LIMIT, Task, is_deterministic_failure
 from app.models import config as model_config
 from app.models import effort as effort_probe
 from app.orchestrator.chat import ChatService
@@ -171,10 +171,25 @@ def notify_task_escalated(project_id: str, *, task: Task, reason: str) -> str | 
     派单人是总指挥就由总指挥复盘；派单人是角色就由该角色复盘——它处理不了
     自然会往自己的上级递，这就是组织树逐级上报的落点。
     """
+    # 带上真实框架状态，避免模型脑补「.spindle 未初始化」给出与项目现状矛盾的结论
+    try:
+        status = check_framework(ProjectService(_settings).resolve_dir(project_id))[0]
+    except Exception:  # noqa: BLE001 - 取不到状态时给出未知，不让通知链路因为探测失败而中断
+        status = "unknown"
+    framework_note = (
+        "项目框架已就绪（组织、角色、Schema 均有效），不要把它当成未初始化。"
+        if status == FRAMEWORK_VALID
+        else f"项目框架状态为 {status}（非就绪），复盘时请先确认元数据是否完整。"
+    )
+    if is_deterministic_failure(reason):
+        outcome = f"执行撞上可预期且重复的失败（{reason}），重试不会改善，已直接上报"
+    else:
+        outcome = f"已自动重试 {RETRY_LIMIT} 次仍失败"
     content = (
-        f"[系统] 你派出的任务「{task.title}」已自动重试 {RETRY_LIMIT} 次仍失败，"
-        f"现在交回给你复盘。失败原因：{reason or '（未记录）'}。"
-        "请判断是任务定义、人选、支持资源还是组织本身的问题，给出下一步；"
+        f"[系统] 你派出的任务「{task.title}」{outcome}，现在交回给你复盘。"
+        f"失败原因：{reason or '（未记录）'}。已尝试 {task.attempt} 次。"
+        f"{framework_note}"
+        "请基于上述真实状态判断是任务定义、人选、支持资源还是组织本身的问题，给出下一步；"
         "如果这超出你的职权，交给你的上级处理。"
     )
     return _notify_dispatcher(project_id, task=task, content=content, kind="task_escalated")

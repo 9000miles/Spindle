@@ -16,6 +16,7 @@ from app.domain.task import (
     SUPERVISING,
     Task,
     TaskError,
+    is_deterministic_failure,
     should_retry,
 )
 
@@ -36,7 +37,7 @@ class RetryMixin:
         task = self._tasks.get(self._project_id, task_id)
         if task is None or task.state != BLOCKED:
             return
-        if not should_retry(task.attempt):
+        if not should_retry(task.attempt, reason):
             self._escalate(task, reason)
             return
 
@@ -62,18 +63,30 @@ class RetryMixin:
         self._schedule_retry(task_id, self._retry_delay)
 
     def _escalate(self, task: Task, reason: str) -> None:
-        """重试额度用完：推进复盘，并把失败上报给派单人。
+        """失败上报：推进复盘并把人话失败说明写到任务详情，再通知派单人。
 
         进复盘而不是直接交给派单人，是为了让处理动作必须带复盘结论，
         不能「知道了，再试一次」这种口头决定绕过管理流程。
+        确定性失败（如递归上限）不重试直接上报，reason 要讲清「试了几次、卡在哪、下一步」。
         """
+        deterministic = is_deterministic_failure(reason)
+        if deterministic:
+            headline = f"执行失败（{reason}）。这是重复性策略问题，重试不会改善，已直接上报。"
+        else:
+            headline = f"重试 {RETRY_LIMIT} 次仍失败，上报派单人：{reason}"
+        # 没有执行摘要时写一条人话诊断，避免详情空白让人以为没发生过任何事。
+        steps = f"已尝试 {task.attempt} 次。"
+        next_step = "下一步：请派单人复盘任务定义、人选、资源或组织，再决定返工/换人/上报。"
+        fallback = f"{headline}\n{steps}\n{next_step}"
+        summary = task.summary if (task.summary or "").strip() else fallback
         try:
             moved = self._tasks.transition(
                 project_id=self._project_id,
                 task_id=task.id,
                 target=SUPERVISING,
                 actor_type="system",
-                reason=f"重试 {RETRY_LIMIT} 次仍失败，上报派单人：{reason}",
+                reason=headline,
+                summary=summary,
             )
         except TaskError as exc:
             self._events.append(
