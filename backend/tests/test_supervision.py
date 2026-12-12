@@ -247,6 +247,25 @@ def test_draft_uses_patchable_runtime(tmp_path: Path, monkeypatch: pytest.Monkey
     assert draft["decision"] == DECIDE_REWORK
 
 
+def test_draft_passes_short_timeout_to_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """交互式草案生成必须传短超时；不能用普通模型调用的 120 秒把人干晾着。"""
+    import app.models.config as model_config
+
+    project_dir = _project(tmp_path)
+    monkeypatch.setattr(model_config, "resolve", lambda *a, **k: object())
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(
+        supervision_runtime,
+        "draft_review",
+        lambda model, **kw: seen.update(timeout=kw.get("timeout")) or {},
+    )
+    service = _service(tmp_path, project_dir)
+    service.draft(_supervising_task(tmp_path))
+    assert seen["timeout"] == 30.0
+
+
 def test_draft_uses_dispatcher_identity_and_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

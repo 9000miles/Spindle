@@ -13,6 +13,9 @@ const MODE_TEXT: Record<string, string> = {
   remember: '记着',
 }
 
+/** 草案生成的超时上限：与后端短超时对齐，超时后按钮恢复并可重试。 */
+const DRAFT_TIMEOUT_MS = 35_000
+
 const DECISIONS: { value: SupervisionDraft['decision']; label: string }[] = [
   { value: 'rework', label: '返工' },
   { value: 'assigned', label: '换人' },
@@ -111,8 +114,11 @@ export default function TaskDetailPage() {
   async function draftSupervision() {
     setBusy(true)
     setActionError(null)
+    // 后端复盘草案是一次同步模型调用，慢起来能拖两分钟；前端自己设上限，保证按钮一定恢复。
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), DRAFT_TIMEOUT_MS)
     try {
-      const result = await api.draftSupervision(projectId, taskId)
+      const result = await api.draftSupervision(projectId, taskId, controller.signal)
       if ('error' in result) {
         setActionError(new Error(result.error))
       } else {
@@ -121,6 +127,7 @@ export default function TaskDetailPage() {
     } catch (cause) {
       setActionError(cause)
     } finally {
+      window.clearTimeout(timer)
       setBusy(false)
     }
   }

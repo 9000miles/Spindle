@@ -41,10 +41,16 @@ def draft_review(
     summary: str,
     dispatcher: str = "总指挥",
     tags: UsageTags | None = None,
+    timeout: float = 30.0,
 ) -> dict[str, Any]:
-    """产出复盘草案（四项可选、结论必填）；格式不符时留空由人补，绝不编造结论。"""
+    """产出复盘草案（四项可选、结论必填）；格式不符时留空由人补，绝不编造结论。
+
+    timeout 比普通模型调用短：这是一次交互式请求，人点着按钮等，不能拖满 120 秒。
+    """
     chat_model = (
-        model if isinstance(model, BaseChatModel) else to_chat_model(model, tags=tags)
+        model
+        if isinstance(model, BaseChatModel)
+        else to_chat_model(model, timeout=timeout, tags=tags)
     )
     prompt = PROMPT.format(
         dispatcher=dispatcher,

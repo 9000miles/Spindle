@@ -58,7 +58,7 @@ class SupervisionService:
         self._on_decided = on_decided
         self._on_escalated = on_escalated
 
-    def draft(self, task: t.Task) -> dict[str, Any]:
+    def draft(self, task: t.Task, timeout: float = 30.0) -> dict[str, Any]:
         """派单人出复盘草案；只有 supervising 状态才能复盘。
 
         派单人是总指挥时用项目模型，是某个角色时用该角色自己的模型——复盘责任链
@@ -87,6 +87,7 @@ class SupervisionService:
             summary=task.summary,
             dispatcher=dispatcher_title,
             tags=UsageTags(project_id=task.project_id, task_id=task.id),
+            timeout=timeout,
         )
 
     def confirm(

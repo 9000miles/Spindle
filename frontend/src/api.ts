@@ -339,6 +339,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     })
   } catch (cause) {
+    // 主动 abort（如请求超时）抛 AbortError，给人话，别把英文原文丢到界面上。
+    if ((cause as Error)?.name === 'AbortError') {
+      throw new ApiError('请求超时，请稍后重试', 0)
+    }
     // fetch 只在网络层失败（连不上/被中断）时抛 TypeError；HTTP 错误走下面 ok 分支。
     if (cause instanceof TypeError) {
       throw new ApiError(OFFLINE_HINT, 0)
@@ -508,10 +512,10 @@ export const api = {
       `/api/projects/${projectId}/tasks/${taskId}/supervision`,
     ),
 
-  draftSupervision: (projectId: string, taskId: string) =>
+  draftSupervision: (projectId: string, taskId: string, signal?: AbortSignal) =>
     request<{ draft: SupervisionDraft } | { error: string }>(
       `/api/projects/${projectId}/tasks/${taskId}/supervision/draft`,
-      { method: 'POST' },
+      { method: 'POST', signal },
     ),
 
   confirmSupervision: (projectId: string, taskId: string, draft: SupervisionDraft) =>

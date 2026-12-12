@@ -267,6 +267,9 @@ def draft_supervision(
         draft = supervision_for(project_id).draft(task)
     except RuntimeError as exc:
         return {"error": str(exc)}
+    except Exception:
+        # 模型超时/不可用会抛 httpx/openai 的异常，不是 RuntimeError；这里给人话而非裸 500。
+        return {"error": "生成复盘草案失败：模型暂时不可用或响应超时，请稍后重试"}
     return {"draft": draft}
 
 

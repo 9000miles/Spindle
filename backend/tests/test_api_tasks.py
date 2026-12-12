@@ -113,6 +113,38 @@ def test_cancel_terminal_task_reports_error(client: TestClient, tmp_path: Path) 
     assert "error" in again.json()
 
 
+def test_draft_supervision_reports_human_error_on_model_failure(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模型超时/不可用时草案接口给人话错误，不能 500 裸异常把前端卡在生成中。"""
+    from app.api import tasks as tasks_api
+
+    _project(client, tmp_path)
+    store = TaskStore(tmp_path / "workspace" / "state.db")
+    task = store.create(
+        project_id="demo", title="写文档", acceptance_criteria="有 README",
+        assignee_role_id="writer", reviewer_role_id="commander",
+    )
+    for target in (t.ASSIGNED, t.RUNNING, t.SUBMITTED, t.REVIEWING, t.SUPERVISING):
+        task = store.transition(
+            project_id="demo", task_id=task.id, target=target, actor_type="system"
+        )
+
+    def explode(*a, **k):
+        raise Exception("模型调用超时")  # httpx/openai 的异常不是 RuntimeError
+
+    monkeypatch.setattr(tasks_api, "dispatcher_for", lambda *a, **k: object())
+    monkeypatch.setattr(tasks_api, "supervision_for", lambda *a, **k: type(
+        "S", (), {"draft": staticmethod(explode)}
+    )())
+
+    response = client.post(f"/api/projects/demo/tasks/{task.id}/supervision/draft")
+    assert response.status_code == 200
+    body = response.json()
+    assert "error" in body
+    assert "稍后重试" in body["error"]
+
+
 def test_review_endpoints_work_on_cold_start(client: TestClient, tmp_path: Path) -> None:
     """服务重启后注册表为空，awaiting_human 的确认/驳回/详情仍应可用，不能 500。"""
     from app.api import task_runtime
