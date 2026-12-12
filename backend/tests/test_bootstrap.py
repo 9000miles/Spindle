@@ -283,3 +283,19 @@ def test_diff_against_existing_file(tmp_path: Path) -> None:
     assert "--- .spindle/project.yaml" in diff
     assert "-id: demo" in diff
     assert "+id: demo2" in diff
+
+
+def test_diff_no_newline_at_eof_marker(tmp_path: Path) -> None:
+    """末尾无换行的行补标记，不与下一行/下一文件头粘连（Issue #17）。"""
+    diff = render_diff(
+        tmp_path,
+        [
+            FileChange(".spindle/project.yaml", "model: inherit"),
+            FileChange(".spindle/organization.yaml", "root: commander"),
+        ],
+    )
+    # 每个无换行末行后都应紧跟标记与换行，不能再出现粘连。
+    assert "+model: inherit\n" in diff
+    assert "+model: inherit\n\\ No newline at end of file\n" in diff
+    assert "+root: commander\n\\ No newline at end of file\n" in diff
+    assert "inherit---" not in diff
