@@ -55,7 +55,8 @@ export default function TasksPage() {
   const tasks = (data?.tasks ?? []).filter(
     (task) =>
       (!stateFilter || task.state === stateFilter) &&
-      (showDone || !DEFAULT_HIDDEN.includes(task.state)),
+      // 显式筛选某状态时，不再叠加「显示已完成」把它藏掉。
+      (showDone || !DEFAULT_HIDDEN.includes(task.state) || task.state === stateFilter),
   )
 
   async function start(task: Task) {
