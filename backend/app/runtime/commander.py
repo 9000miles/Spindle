@@ -47,7 +47,7 @@ SYSTEM_PROMPT = """你是这个项目的总指挥（项目级主控 Agent），�
 - 任务有先后依赖时，下游 create_task 传 depends_on（上游任务 id 列表）；依赖未全部验收通过，下游自动等待，等齐后才开工。
 - 同角色一次只跑一条任务：now/piggyback 排到队首（不抢占正在跑的），queued 排队尾，remember 只记着不自动开工。
 - 只提交 .spindle/ 下的文件：project.yaml、organization.yaml、roles/<id>/role.yaml。
-- 每个角色必须有 boundaries.write，且只能写自己的 .spindle/roles/<id>/MEMORY.md。
+- 每个角色必须有 boundaries.write：除自身的 .spindle/roles/<id>/MEMORY.md 外，必须写清它负责的业务路径（如 src/、docs/；项目根下的文件可用 ** 覆盖），否则角色无法落盘。
 - 提交提案后，用一两句话说明改了什么、为什么，然后结束。
 - 回答简短直接，不要复述你已经做过的工具调用。
 """
@@ -364,7 +364,7 @@ def _schema() -> dict[str, Any]:
                 "type": "commander / executor / checker",
                 "mission": "这个角色负责什么",
                 "responsibilities": ["职责列表"],
-                "boundaries": {"read": ["可读路径"], "write": ["只能写自己的 MEMORY.md"]},
+                "boundaries": {"read": ["可读路径"], "write": ["业务路径如 src/、docs/", ".spindle/roles/<id>/MEMORY.md"]},
             },
         },
         "rules": [
@@ -372,7 +372,7 @@ def _schema() -> dict[str, Any]:
             "所有 reports_to 必须指向已登记的角色，且不能成环",
             "roles/<id>/role.yaml 的 id 必须与目录名、组织树一致",
             "role.yaml 里不能写 reports_to / subordinates / parent",
-            "boundaries.write 只能是 .spindle/roles/<id>/MEMORY.md，不能是绝对路径或含 ..",
+            "boundaries.write 必须是项目内相对路径：业务路径（如 src/、docs/）或自身的 .spindle/roles/<id>/MEMORY.md，不能是绝对路径或含 ..",
         ],
     }
 

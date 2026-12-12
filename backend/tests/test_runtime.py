@@ -297,6 +297,13 @@ def test_system_prompt_requires_complete_framework_create(tmp_path: Path) -> Non
     assert "不要拆成" in prompt
 
 
+def test_system_prompt_requires_business_write_boundary(tmp_path: Path) -> None:
+    """框架提示词必须要求角色声明业务写路径，否则执行角色无法落盘（Issue #13）。"""
+    prompt = commander.build_system_prompt(_project(tmp_path))
+    assert "业务路径" in prompt
+    assert "无法落盘" in prompt
+
+
 def test_propose_change_returns_validation_error(tmp_path: Path) -> None:
     """提案校验失败时把错误回给模型，让它补齐文件再提（Issue #7）。"""
     from app.bootstrap.schema import FrameworkError
@@ -331,6 +338,37 @@ def test_schema_lists_required_rules() -> None:
     schema = commander._schema()
     assert ".spindle/organization.yaml" in schema["files"]
     assert any("只有一个根角色" in rule for rule in schema["rules"])
+    assert any("业务路径" in rule for rule in schema["rules"])
+
+
+def test_executor_prompt_has_landing_guidance(tmp_path: Path) -> None:
+    """执行角色提示词要讲清往哪落盘，避免模型反复探索错路径（Issue #13）。"""
+    from app.runtime.executor import build_prompt
+    from app.bootstrap.schema import Framework, Role
+
+    framework = Framework(
+        project={"name": "演示"},
+        root="writer",
+        roles=(
+            Role(
+                id="writer",
+                title="文档工程师",
+                reports_to=None,
+                definition={"id": "writer", "mission": "写文档", "boundaries": {"write": ["docs/"]}},
+            ),
+        ),
+    )
+    (tmp_path / "docs").mkdir()
+    prompt = build_prompt(
+        framework=framework,
+        task=type("T", (), {"id": "t1", "title": "创建 hello.txt", "acceptance_criteria": "内容 hello"})(),
+        role_id="writer",
+        title="文档工程师",
+        write_paths=["docs/"],
+        project_dir=tmp_path,
+    )
+    assert "write_file" in prompt
+    assert "项目根用 / 表示" in prompt
 
 
 def test_role_dialog_uses_role_identity(tmp_path: Path) -> None:
