@@ -198,6 +198,7 @@ export interface ReviewDetail {
     passed: boolean
     summary: string
     issues: string[]
+    checked_artifacts: string[]
     reviewer_role_id: string | null
     created_at: string
   } | null

@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     passed             INTEGER NOT NULL,
     summary            TEXT NOT NULL DEFAULT '',
     issues             TEXT NOT NULL DEFAULT '[]',
+    checked_artifacts  TEXT NOT NULL DEFAULT '[]',
     reviewer_role_id   TEXT,
     created_at         TEXT NOT NULL,
     PRIMARY KEY (project_id, task_id)
@@ -258,6 +259,10 @@ def init_db(db_path: Path) -> sqlite3.Connection:
             conn.execute(
                 f"ALTER TABLE events ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
             )
+    # 老库的检查结论没有产物核对记录，补列后按空列表处理；历史结论不伪造核对记录
+    review_columns = {row["name"] for row in conn.execute("PRAGMA table_info(reviews)")}
+    if "checked_artifacts" not in review_columns:
+        conn.execute("ALTER TABLE reviews ADD COLUMN checked_artifacts TEXT NOT NULL DEFAULT '[]'")
     # 老库的 path_locks 主键只有 path，跨项目同名路径会串锁。锁是运行态临时数据，
     # 进程重启本就该重新申请，重建表即可，不迁移旧锁记录。
     lock_pk = {row["name"]: row["pk"] for row in conn.execute("PRAGMA table_info(path_locks)")}

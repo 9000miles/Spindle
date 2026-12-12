@@ -16,6 +16,8 @@ class ReviewResult:
     passed: bool
     summary: str = ""
     issues: list[str] = field(default_factory=list)
+    # 检查角色声明实际核对过的产物路径；编排层据此做确定性兜底校验，杜绝空口通过
+    checked_artifacts: list[str] = field(default_factory=list)
 
 
 class ReviewNotSubmitted(ValueError):

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.domain import task as t
+from app.domain.review import ReviewResult
 from app.models import config as model_config
 from app.runtime import review as review_runtime
 from app.storage.events import EventStore
@@ -80,6 +81,7 @@ class ReviewService:
         )
         review = result.result
         assert review is not None  # run_review 保证提交，否则抛错
+        review = self._enforce_artifact_gate(task, review)
         self._reviews.save(
             project_id=self._project_id, task_id=task.id, result=review, reviewer_role_id=reviewer
         )
@@ -101,6 +103,55 @@ class ReviewService:
         self._emit("task.awaiting_human" if review.passed else "task.supervising", task.id, {"task_id": task.id})
         final = self._tasks.get(self._project_id, task.id)
         return {"task_id": task.id, "state": final.state if final else "", "passed": review.passed}
+
+    def _enforce_artifact_gate(self, task: t.Task, review: ReviewResult) -> ReviewResult:
+        """验收门禁：检查角色空口通过、核对路径不存在或未覆盖执行产物时强制打回。
+
+        只做确定性兜底（产物真实存在 + 核对范围覆盖执行产物），位置/内容是否符合
+        仍由检查角色按冻结标准判断；这里防的是"对着不存在的文件说通过"和敷衍空过。
+        """
+        if not review.passed:
+            return review  # 已判不通过，无需再兜底，免得往 issues 里塞噪音
+        checked = self._normalize_paths(review.checked_artifacts)
+        declared = self._normalize_paths(task.artifact_paths)
+        issues = list(review.issues)
+        gate_failed = False
+
+        # 执行角色报了产物，检查角色就必须逐条核对；没报产物则不强求（如纯分析任务）
+        if declared and not checked:
+            issues.append("检查角色未声明核对任何产物，不能判通过")
+            gate_failed = True
+        missing_cover = sorted(declared - checked)
+        if missing_cover:
+            issues.append("检查角色未核对执行产物：" + "、".join(missing_cover))
+            gate_failed = True
+
+        # 申报的核对路径必须真实存在（且在 project_dir 内）
+        missing_files = [p for p in sorted(checked) if not self._artifact_exists(p)]
+        if missing_files:
+            issues.append("检查角色核对的产物路径不存在：" + "、".join(missing_files))
+            gate_failed = True
+
+        if gate_failed:
+            # shortcut: 门禁失败复用 supervising 复盘路径，不新增状态；复盘四项在阶段2补
+            return ReviewResult(
+                passed=False,
+                summary=f"验收门禁未通过（{review.summary or '检查角色判通过'}）",
+                issues=issues,
+                checked_artifacts=review.checked_artifacts,
+            )
+        return review
+
+    @staticmethod
+    def _normalize_paths(paths: list[str]) -> set[str]:
+        """统一路径比较口径：反斜杠转正、去首尾空格与开头的 ./。"""
+        return {p.replace("\\", "/").strip().removeprefix("./") for p in paths if p and p.strip()}
+
+    def _artifact_exists(self, relative: str) -> bool:
+        """相对项目根解析产物路径，越界（绝对路径/..）视为不存在。"""
+        if not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
+            return False
+        return (self._project_dir / relative).resolve().is_file()
 
     def accept(self, task: t.Task, *, decided_by: str = "human") -> t.Task:
         """人确认通过：awaiting_human → accepted。"""

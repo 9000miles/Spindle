@@ -257,6 +257,7 @@ _BUILTIN_SPECS: tuple[ToolSpec, ...] = (
                 "passed": _bool("是否达标"),
                 "summary": _s("检查结论"),
                 "issues": _arr(_s("不达标项")),
+                "checked_artifacts": _arr(_s("实际核对过的产物路径")),
             },
             ("passed", "summary"),
         ),

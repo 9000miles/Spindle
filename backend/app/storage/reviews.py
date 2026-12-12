@@ -29,11 +29,13 @@ class ReviewStore:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """INSERT INTO reviews
-                   (project_id, task_id, passed, summary, issues, reviewer_role_id, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   (project_id, task_id, passed, summary, issues, checked_artifacts,
+                    reviewer_role_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(project_id, task_id) DO UPDATE SET
                      passed=excluded.passed, summary=excluded.summary,
-                     issues=excluded.issues, reviewer_role_id=excluded.reviewer_role_id,
+                     issues=excluded.issues, checked_artifacts=excluded.checked_artifacts,
+                     reviewer_role_id=excluded.reviewer_role_id,
                      created_at=excluded.created_at""",
                 (
                     project_id,
@@ -41,6 +43,7 @@ class ReviewStore:
                     1 if result.passed else 0,
                     result.summary,
                     json.dumps(result.issues, ensure_ascii=False),
+                    json.dumps(result.checked_artifacts, ensure_ascii=False),
                     reviewer_role_id,
                     now_iso(),
                 ),
@@ -64,6 +67,7 @@ class ReviewStore:
             "passed": bool(row["passed"]),
             "summary": row["summary"],
             "issues": json.loads(row["issues"] or "[]"),
+            "checked_artifacts": json.loads(row["checked_artifacts"] or "[]"),
             "reviewer_role_id": row["reviewer_role_id"],
             "created_at": row["created_at"],
         }

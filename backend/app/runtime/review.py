@@ -40,9 +40,13 @@ SYSTEM_PROMPT = """你是 {title}（角色 id：{role_id}），负责检查一�
 {artifacts}
 
 ## 怎么算完成
-动手检查：读产出文件，逐条对照验收标准。查完必须调用 submit_review 提交结论：
+动手检查：逐个读产出文件，逐条对照验收标准。注意任务标题和验收标准里点名的**产物位置**
+（如"项目根目录""src/ 下"）是硬性要求：只看文件名和内容不算达标，必须确认产物在要求的位置。
+查完必须调用 submit_review 提交结论：
 passed 为 true 表示全部达标，false 表示有不达标项；
-summary 写检查结论；issues 列出不达标项（通过时给空数组）。
+summary 写检查结论；issues 列出不达标项（通过时给空数组）；
+checked_artifacts 列出你实际打开核对过的产物路径（相对项目根，如 src/hello.txt）。
+执行角色报了产物就必须逐条核对并在 checked_artifacts 里列出；核对过但不存在的路径不能报通过。
 不调用 submit_review 视为未检查，任务会一直停在检查中。"""
 
 
@@ -71,12 +75,18 @@ def run_review(
     result = ReviewRun()
 
     @tool(SUBMIT_REVIEW_TOOL)
-    def submit_review(passed: bool, summary: str, issues: list[str] | None = None) -> str:
-        """提交检查结论。passed：是否达标；summary：结论；issues：不达标项列表。"""
+    def submit_review(
+        passed: bool,
+        summary: str,
+        issues: list[str] | None = None,
+        checked_artifacts: list[str] | None = None,
+    ) -> str:
+        """提交检查结论。passed：是否达标；summary：结论；issues：不达标项；checked_artifacts：实际核对过的产物路径。"""
         result.result = ReviewResult(
             passed=bool(passed),
             summary=str(summary or "").strip(),
             issues=[str(issue) for issue in (issues or [])],
+            checked_artifacts=[str(p) for p in (checked_artifacts or [])],
         )
         return "已提交检查结论。"
 

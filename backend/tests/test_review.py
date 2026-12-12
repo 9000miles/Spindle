@@ -49,7 +49,9 @@ def _service(tmp_path: Path, project_dir: Path, published: list) -> ReviewServic
     )
 
 
-def _submitted_task(tmp_path: Path, *, reviewer: str | None = "commander") -> t.Task:
+def _submitted_task(
+    tmp_path: Path, *, reviewer: str | None = "commander", artifacts: list[str] | None = None
+) -> t.Task:
     store = TaskStore(tmp_path / "state.db")
     task = store.create(
         project_id="p1",
@@ -60,7 +62,8 @@ def _submitted_task(tmp_path: Path, *, reviewer: str | None = "commander") -> t.
     )
     for target in (t.ASSIGNED, t.RUNNING, t.SUBMITTED):
         task = store.transition(
-            project_id="p1", task_id=task.id, target=target, actor_type="system"
+            project_id="p1", task_id=task.id, target=target, actor_type="system",
+            artifact_paths=artifacts if target == t.SUBMITTED else None,
         )
     return task
 
@@ -170,3 +173,77 @@ def test_reject_goes_supervising(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert moved.state == t.SUPERVISING
     events = EventStore(tmp_path / "state.db").after("p1", 0)
     assert any(e["type"] == "supervision.requested" and e["task_id"] == task.id for e in events)
+
+
+def _submitted_task_with_artifacts(tmp_path: Path, artifacts: list[str]) -> t.Task:
+    """造一个执行角色已申报产物的 submitted 任务（产物路径随提交迁移写入）。"""
+    return _submitted_task(tmp_path, artifacts=artifacts)
+
+
+def test_gate_rejects_empty_checked_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """执行角色报了产物，检查角色却没声明核对任何路径 → 门禁打回 supervising。"""
+    project_dir = _project(tmp_path)
+    service = _service(tmp_path, project_dir, [])
+    (project_dir / "README.md").write_text("hi", encoding="utf-8")
+    task = _submitted_task_with_artifacts(tmp_path, ["README.md"])
+    _patch_review(monkeypatch, ReviewResult(passed=True, summary="达标", checked_artifacts=[]))
+
+    outcome = service.run_review(task)
+    assert outcome["passed"] is False
+    assert outcome["state"] == t.SUPERVISING
+    detail = service.review_detail(task)
+    assert any("未声明核对" in issue for issue in detail["review"]["issues"])
+
+
+def test_gate_rejects_uncovered_artifact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """检查角色只核对了部分产物，漏掉的执行产物 → 门禁打回。"""
+    project_dir = _project(tmp_path)
+    service = _service(tmp_path, project_dir, [])
+    (project_dir / "README.md").write_text("hi", encoding="utf-8")
+    (project_dir / "notes.txt").write_text("hi", encoding="utf-8")
+    task = _submitted_task_with_artifacts(tmp_path, ["README.md", "notes.txt"])
+    _patch_review(
+        monkeypatch,
+        ReviewResult(passed=True, summary="达标", checked_artifacts=["README.md"]),
+    )
+
+    outcome = service.run_review(task)
+    assert outcome["passed"] is False
+    assert outcome["state"] == t.SUPERVISING
+    detail = service.review_detail(task)
+    assert any("未核对执行产物" in issue and "notes.txt" in issue for issue in detail["review"]["issues"])
+
+
+def test_gate_rejects_nonexistent_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """检查角色声称核对的产物路径实际不存在 → 门禁打回（防对着空气说通过）。"""
+    project_dir = _project(tmp_path)
+    service = _service(tmp_path, project_dir, [])
+    task = _submitted_task_with_artifacts(tmp_path, ["README.md"])
+    # 不创建 README.md，检查角色却声称核对了它
+    _patch_review(
+        monkeypatch,
+        ReviewResult(passed=True, summary="达标", checked_artifacts=["README.md"]),
+    )
+
+    outcome = service.run_review(task)
+    assert outcome["passed"] is False
+    assert outcome["state"] == t.SUPERVISING
+    detail = service.review_detail(task)
+    assert any("路径不存在" in issue and "README.md" in issue for issue in detail["review"]["issues"])
+
+
+def test_gate_accepts_real_checked_artifact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """检查角色实际核对了存在的产物 → 门禁放行，正常进 awaiting_human。"""
+    project_dir = _project(tmp_path)
+    service = _service(tmp_path, project_dir, [])
+    (project_dir / "README.md").write_text("hi", encoding="utf-8")
+    (project_dir / "notes.txt").write_text("hi", encoding="utf-8")
+    task = _submitted_task_with_artifacts(tmp_path, ["README.md", "notes.txt"])
+    _patch_review(
+        monkeypatch,
+        ReviewResult(passed=True, summary="达标", checked_artifacts=["README.md", "notes.txt"]),
+    )
+
+    outcome = service.run_review(task)
+    assert outcome["passed"] is True
+    assert outcome["state"] == t.AWAITING_HUMAN
